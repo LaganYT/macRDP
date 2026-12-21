@@ -6,8 +6,8 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 
 const src = readFileSync(new URL('../Sources/main.swift', import.meta.url), 'utf8');
-const block = src.slice(src.indexOf('// BEGIN window-placement-repair'),
-                        src.indexOf('// END window-placement-repair'));
+const tool = readFileSync(new URL('../Sources/WindowRepair/main.swift', import.meta.url), 'utf8');
+const block = tool.slice(tool.indexOf('enum WindowPlacementRepair'), tool.indexOf('\nexit('));
 
 function runSwift(code) {
     const dir = mkdtempSync(join(tmpdir(), 'window-placement-'));
@@ -57,7 +57,7 @@ precondition(WindowPlacementRepair.closestMode(to: current, in: [current]) == ni
 });
 
 test('every way a viewer closes starts the repair', () => {
-    const app = src.slice(src.indexOf('final class AppDelegate'), src.indexOf('// BEGIN window-placement-repair'));
+    const app = src.slice(src.indexOf('final class AppDelegate'), src.indexOf('enum WindowPlacementRepair'));
     const stops = app.match(/desktopViewers\.values \{ viewer\.stop\(\) \}\n\s*if !desktopViewers\.isEmpty \{ WindowPlacementRepair\.launch\(\) \}/g);
     assert.equal(stops?.length, 2, 'disconnecting all viewers and quitting');
     assert.match(app, /desktopViewers\.removeValue\(forKey: userID\) \{\s*viewer\.stop\(\)\s*WindowPlacementRepair\.launch\(\)/);

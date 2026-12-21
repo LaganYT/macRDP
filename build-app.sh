@@ -58,6 +58,7 @@ if [[ "${1:-}" == --system-node ]]; then system_node=true; shift; fi
 [[ "$app_path" == "$PWD/dist/RmacDP.app" ]] || die "unexpected install target: $app_path"
 
 for f in Sources/Info.plist Sources/DesktopViewer.swift Sources/main.swift \
+         Sources/WindowRepair/main.swift \
          Sources/remote-clicker.js Sources/viewer-relay.mjs \
          install-logout-helper.sh Sources/rmacdp-logout; do
   [[ -f "$f" ]] || die "missing source file: $f"
@@ -143,6 +144,9 @@ ditto "$logout_agent_app" "$stage_app/Contents/Helpers/RmacDP Logout Agent.app"
 "$swiftc" -target "$target" -O -D RMACDP_EXPERIMENTAL \
   Sources/DesktopViewer.swift Sources/main.swift \
   -o "$stage_app/Contents/MacOS/$executable_name"
+# A bare tool without a bundle identity, so macOS never mistakes it for the app.
+window_repair="$stage_app/Contents/Helpers/rmacdp-window-repair"
+"$swiftc" -target "$target" -O Sources/WindowRepair/main.swift -o "$window_repair"
 
 # --- sign (explicit or saved identity; ad-hoc when unconfigured), then verify -
 sign_identity=$(rmacdp_resolve_signing_identity)
@@ -152,6 +156,7 @@ else
   sign_label=$sign_identity
 fi
 printf 'signing %s with: %s\n' "$app_name" "$sign_label"
+"$codesign" --force --sign "$sign_identity" --identifier local.rmacdp.window-repair "$window_repair"
 "$codesign" --force --sign "$sign_identity" "$stage_app"
 
 "$codesign" --verify --deep --strict --verbose=2 "$stage_app"
