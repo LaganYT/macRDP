@@ -18,7 +18,7 @@ function runSwift(code) {
 }
 
 test('the Screen Sharing display is removed before logout, and a stuck one is reported', () => {
-    const helper = src.slice(src.indexOf('enum SharingDisplay'), src.indexOf('/// Closes regular user apps'));
+    const helper = src.slice(src.indexOf('enum SharingDisplay'), src.indexOf('/// Publishes where this account'));
     assert.ok(helper.includes('static func remove'));
     runSwift(String.raw`
 import CoreGraphics
@@ -50,7 +50,7 @@ test('logout never runs while the Screen Sharing display is attached', () => {
         .replaceAll('/Library/Application Support/RmacDP/', './')
         .replace('st.st_uid == 0', 'st.st_uid == getuid()')
         .replace('currentStat.st_uid == 0', 'currentStat.st_uid == getuid()')
-        .replace(/private var isOffConsole: Bool \{[^]*?\n    \}/, 'private var isOffConsole: Bool { true }')
+        .replace(/var isOffConsole: Bool \{[^]*?\n    \}/, 'var isOffConsole: Bool { true }')
         .replaceAll('NSAppleScript', 'FakeScript');
     runSwift(String.raw`
 import Foundation

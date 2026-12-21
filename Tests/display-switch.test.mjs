@@ -147,7 +147,7 @@ function makeRfb(h, overrides = {}) {
         _fbWidth: 200,
         _fbHeight: 100,
         _FBU: { rects: 0 },
-        _display: { _remotePixelFrames: 0, onremoteupdate: null },
+        _display: { _remotePixelFrames: 0, onremoteupdate: null, absX: x => x, absY: y => y },
         _keyboard: {
             _allKeysUp() { h.order.push(['allKeysUp']); },
         },

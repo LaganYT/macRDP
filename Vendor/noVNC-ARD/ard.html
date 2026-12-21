@@ -2125,6 +2125,19 @@
             return true;
         };
 
+        // Position reported from inside the account, in its own desktop size.
+        // Ignored while the picture shows only part of that desktop.
+        window.__rmacdpSetRemotePointer = (x, y, width, height) => {
+            const rfb = UI.rfb;
+            if (!rfb || !rfb._ardDrawRemotePointer) return false;
+            if (!(rfb._fbWidth > 0 && rfb._fbHeight > 0 && width > 0 && height > 0)) return false;
+            const scale = rfb._fbWidth / width;
+            if (Math.abs(rfb._fbHeight / height - scale) > scale * 0.02) return false;
+            rfb._ardRemotePointerPos = { x: x * scale, y: y * scale };
+            rfb._ardDrawRemotePointer();
+            return true;
+        };
+
         // The remote pointer sits on the picture, so follow layout and hover.
         const ardRedrawRemotePointer = () => requestAnimationFrame(() => {
             if (UI.rfb && UI.rfb._ardDrawRemotePointer) UI.rfb._ardDrawRemotePointer();

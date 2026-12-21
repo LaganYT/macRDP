@@ -289,6 +289,7 @@ function makeRfbHarness(overrides = {}) {
         _ardServerControlMode: 0,
         _ardAuthKey: null,
         _ardEncryptionEnabled: true,
+        _ardDrawRemotePointer() {},
         _getArdECBCipher() {
             return { encrypt: (payload) => payload.map((b) => b ^ 0xaa) };
         },
@@ -319,6 +320,7 @@ describe('JS RFB.prototype.ardForwardForeignInput', () => {
         assert.equal(rfb.ardForwardForeignInput({ kind: 'mouse', x: 400, y: 300, mask: 0 }), true);
 
         assert.equal(rfb._viewOnly, true, 'local viewOnly must remain true in Observe mode');
+        assert.deepEqual({ ...rfb._ardRemotePointerPos }, { x: 400, y: 300 });
         assert.equal(rfb._ardControlMode, 0, 'UI control mode must remain Observe');
         assert.equal(rfb._ardServerControlMode, 1, 'server control mode tracks promotion');
         assert.deepEqual(sent, [
@@ -646,6 +648,34 @@ describe('JS window.__rmacdpSetLocalViewOnly', () => {
         assert.equal(rfb.viewOnly, true, 'the pause still owns the gate');
         setLocalViewOnly(false);
         assert.equal(rfb.viewOnly, false);
+    });
+
+    function loadSendMouse(rfb) {
+        const source = extractPatchFunction('RFB.prototype._sendMouse = function')
+            .replace('RFB.prototype._sendMouse =', 'globalThis.send =');
+        const sent = [];
+        const context = vm.createContext({
+            _origSendMouse(x, y, mask) { if (!this._viewOnly) sent.push([x, y, mask]); },
+        });
+        vm.runInContext(source, context);
+        return { sent, send: (...args) => context.send.call(rfb, ...args) };
+    }
+
+    it('remembers where this viewer left the remote pointer', () => {
+        const rfb = {
+            _rfbAppleARD: true, _ardDisplaySwitch: null, _viewOnly: false,
+            _rfbConnectionState: 'connected', _ardRemotePointerPos: { x: 0, y: 0 },
+            _display: { absX: x => x * 2, absY: y => y * 2 },
+        };
+        const { sent, send } = loadSendMouse(rfb);
+        send(100, 50, 0);
+        assert.equal(sent.length, 1);
+        assert.deepEqual({ ...rfb._ardRemotePointerPos }, { x: 200, y: 100 });
+
+        rfb._viewOnly = true;
+        send(5, 5, 0);
+        assert.deepEqual({ ...rfb._ardRemotePointerPos }, { x: 200, y: 100 },
+                         'a blocked move must not move the drawn pointer');
     });
 
     it('macro input forwarded from other apps still reaches the desktop in View Only', () => {

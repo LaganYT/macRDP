@@ -1660,6 +1660,8 @@ RFB.prototype.ardForwardForeignInput = function (ev) {
         const mask = (ev.mask | 0) & 0x7f;
         this._ardForeignPointer = { x, y, mask };
         RFB.messages.pointerEvent(this._sock, x, y, mask);
+        this._ardRemotePointerPos = { x, y };
+        this._ardDrawRemotePointer();
         return true;
     }
 
@@ -2621,7 +2623,13 @@ RFB.prototype._sendMouse = function (x, y, mask) {
         const ardMask = (mask & ~0x06)
                       | (((mask >> 2) & 1) << 1)   // VNC right  → macOS bit 1
                       | (((mask >> 1) & 1) << 2);   // VNC middle → macOS bit 2
-        return _origSendMouse.call(this, x, y, ardMask);
+        _origSendMouse.call(this, x, y, ardMask);
+        // The server doesn't report moves this viewer made, so remember them.
+        // Otherwise the drawn pointer jumps back to the last reported position.
+        if (this._rfbConnectionState === 'connected' && !this._viewOnly) {
+            this._ardRemotePointerPos = { x: this._display.absX(x), y: this._display.absY(y) };
+        }
+        return;
     }
     return _origSendMouse.call(this, x, y, mask);
 };

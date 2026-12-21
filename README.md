@@ -9,6 +9,14 @@ Run a second macOS user account in a window on your Mac so your macro can run in
 
 RmacDP connects to Apple's built-in Screen Sharing over `127.0.0.1` using a bundled `noVNC-ARD` viewer, and uses an input shield to keep macro events from the second account off your main desktop.
 
+> [!WARNING]
+> RmacDP uses Apple's Screen Sharing, which has macOS bugs that can affect your main account's screen after you disconnect.
+>
+> - **Your screen may flicker**, usually within 20 seconds. RmacDP briefly changes the display mode to fix a bug that leaves new windows stuck at the top left.
+> - **Your screen can freeze** when the second account signs out, and then only a restart helps. Finish [Set Up Logout](#automatic-logout-helper) before you rely on RmacDP, because its agent works around the known cause.
+>
+> Save your work in both accounts before you disconnect.
+
 ## Setup
 
 The new build runs on Apple silicon with macOS 13.5 or later. It includes Node.js and the noVNC viewer. The older v0.1.1 download still needs a separate Node.js install.
@@ -17,7 +25,8 @@ The new build runs on Apple silicon with macOS 13.5 or later. It includes Node.j
 2. Open **RmacDP**. The launcher shows the next setup step and checks again when you return from System Settings.
 3. Choose **Grant Access** to enable Accessibility for RmacDP. If the launcher asks, relaunch it to start the input shield.
 4. Choose **Open Sharing** to turn on **Screen Sharing** and allow the second account.
-5. Select the second account, enter its password, and choose **Connect**. **Set Up Logout** is optional. You can turn automatic logout off in Settings.
+5. Select the second account, enter its password, and choose **Connect**.
+6. Finish [Set Up Logout](#automatic-logout-helper). It prevents the known screen freeze at sign-out and lets the viewer show the second account's pointer.
 
 macOS controls permission prompts. Setup never logs you out or installs the logout helper without confirmation. If you used the earlier build, quit it before starting this one. Finish any remote work first since quitting can log out the other account.
 
@@ -30,7 +39,7 @@ After the first picture appears, hover over the launcher's connection status to 
 Install the Xcode Command Line Tools with `xcode-select --install`, then run:
 
 ```bash
-git clone https://github.com/Emanboiee/RmacDP.git
+git clone https://github.com/LaganYT/RmacDP.git
 cd RmacDP
 bash build-app.sh
 open "dist/RmacDP.app"
@@ -52,14 +61,15 @@ Hold **⌘** or **⌥** and tap **Tab** to cycle through remote apps. Add **Shif
 
 - **F1–F12** go to the focused viewer with shortcut forwarding enabled. Brightness, playback and volume stay local. If your top row controls those features, hold **Fn** while pressing a function key.
 - **Connecting** shows the account and current step. Cancel stops the connection attempt. During sign-out, **Hide** returns to the launcher while RmacDP continues checking whether logout finished.
-- **Always-on control:** You can click and type in the viewer window as soon as it connects.
+- **View Only:** Blocks your mouse and keyboard in the viewer so a stray click can't interfere with a running macro. The macro keeps its own input. **Take Control** turns your input back on. RmacDP remembers the choice.
+- **Remote pointer:** The viewer draws the second account's own pointer, including moves a macro makes there. It's hidden while your mouse is over the picture and in control. This needs the logout agent from **Set Up Logout**. Without it, the pointer only follows moves made through the viewer.
 - **Pause Video:** Stops video updates to save CPU/GPU while macro inputs keep running in the background. Pausing also switches the viewer to view-only so accidental clicks don't hit the remote screen; clicking **Resume Video** restores control.
 - **Saved password:** Your second account's password is encrypted at rest with AES-256-GCM (bound to your Mac and user account, `0600`, no Keychain popups) in `~/Library/Application Support/RmacDP Experimental/passwords.json`. Viewing or unlocking the password field requires Touch ID or your macOS login password.
 - **Disconnect Viewers** (`⌘⇧D`): Closes the viewers. With **Log the account out when the viewer closes** enabled, RmacDP requests a normal macOS logout and checks whether it finished. Unsaved work or a confirmation dialog can delay logout.
 
-## Optional: Automatic logout helper
+## Automatic logout helper
 
-Use this if the shortcut alone doesn’t reliably sign the second account out. The helper can request a normal logout. It asks regular apps to quit gracefully and force-closes stubborn apps after a short wait so logout doesn’t stall.
+Set this up before you rely on RmacDP. Without it, signing the second account out while its Screen Sharing display is attached can freeze your built-in screen until you restart. The agent removes that display first. The helper can also request a normal logout. It asks regular apps to quit gracefully and force-closes stubborn apps after a short wait so logout doesn’t stall.
 
 1. Select the second account in the launcher. If you see **Logout Off**, click it to turn on automatic logout. Click **Set Up Logout** and approve the macOS administrator prompt. This installs a system helper and a background agent for that account.
 2. Sign in directly to the second account. Click **Check Permission** and allow System Events. If you chose **Later**, click **Finish Setup** in the menu bar. If access was denied, choose **Open Automation** and enable System Events under **RmacDP Logout Agent**.
@@ -89,7 +99,8 @@ sudo rm -f "/Users/SHORT_NAME/Library/LaunchAgents/local.rmacdp.logout-agent.pli
 
 - **Built-in display guard:** RmacDP watches your Mac's built-in screen and automatically disconnects if macOS tries to deactivate it.
 - **Memory pressure:** If macOS hits critical memory pressure, RmacDP disconnects viewers automatically to keep your Mac responsive.
-- **Stuck or weird window resizing after disconnect:** macOS's Screen Sharing virtual display teardown can occasionally desync `WindowServer`. Holding **Option (`⌥`)** while dragging a window's bottom edge pulls a stuck title bar down, and logging out/rebooting resets `WindowServer`.
+- **Screen frozen after the second account signed out:** Restart your Mac by holding the power button. macOS stopped sending frames to the built-in display, and turning it off and on doesn't help. Check that the launcher says **Logout Ready** before you connect again.
+- **Windows stuck at the top left after disconnect:** macOS removed the Screen Sharing display and left your account's display configuration out of date. RmacDP checks for this for 45 seconds after a viewer closes and fixes it with a brief mode change, which can flicker. If windows are still stuck, pick another resolution in **System Settings → Displays** and switch back. You don't need to restart.
 - **Natro Macro note:** Natro Macro is Windows/AutoHotkey-only — use a macOS-compatible macro inside the second desktop.
 
 ## Development & tests

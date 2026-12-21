@@ -161,6 +161,40 @@ enum FixedResolutionLock {
 // END fixed-resolution-lock
 #endif
 
+// BEGIN remote-pointer-report
+/// The pointer position the logout agent publishes from inside the account.
+struct RemotePointerReport: Equatable {
+    let x, y, width, height: Int
+
+    static let directory = "/Library/Application Support/RmacDP/acks"
+
+    /// Accepts only four plain numbers that fit together.
+    static func parse(_ text: String) -> Self? {
+        let values = text.split(whereSeparator: { $0 == " " || $0 == "\n" }).map { Int($0) }
+        guard values.count == 4, let x = values[0], let y = values[1],
+              let width = values[2], let height = values[3],
+              (1...16384).contains(width), (1...16384).contains(height),
+              (0..<width).contains(x), (0..<height).contains(y) else { return nil }
+        return Self(x: x, y: y, width: width, height: height)
+    }
+
+    /// Any account can write in this directory, so the file must be a regular
+    /// one owned by the viewed account. The agent refreshes it every 2 seconds.
+    static func read(uid: uid_t, directory: String = directory, now: Date = Date()) -> Self? {
+        let descriptor = open("\(directory)/pointer-\(uid)", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == uid,
+              abs(now.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec)) < 6 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: 64)
+        let count = pread(descriptor, &bytes, bytes.count, 0)
+        guard count == bytes.count else { return nil }
+        return parse(String(decoding: bytes, as: UTF8.self))
+    }
+}
+// END remote-pointer-report
+
 #if RMACDP_EXPERIMENTAL
 // BEGIN pause-video-titlebar
 /// Geometry and state rules for the Pause Video titlebar accessory.
@@ -184,6 +218,12 @@ enum PauseVideoTitlebar {
     static func containerWidth(buttonWidths: [CGFloat]) -> CGFloat {
         let widest = buttonWidths.max() ?? 0
         return max(minimumWidth, ceil(widest + leadingInset + trailingInset))
+    }
+
+    /// For buttons with a fixed set of titles. Four wide containers would
+    /// push the buttons over the window title at smaller sizes.
+    static func compactWidth(buttonWidths: [CGFloat]) -> CGFloat {
+        ceil((buttonWidths.max() ?? 0) + leadingInset + trailingInset)
     }
 
     /// Applies the shared button geometry to its container. The button keeps
@@ -605,6 +645,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
             if !connectionUp { finishLogout(false) }
 #if RMACDP_EXPERIMENTAL
             if connectionUp { applyInputLock() }
+            if connectionUp { startPointerFeed() } else { stopPointerFeed() }
             // A dropped (or re-established) connection invalidates any pause
             // claim: the page starts each connection unpaused.
             if !connectionUp { resetManualVideoPause() } else { updatePauseVideoButton() }
@@ -692,6 +733,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     private var pauseVideoButton: NSButton?
     private var pasteClipboardButton: NSButton?
     private var viewOnlyButton: NSButton?
+    private var pointerFeed: Timer?
     /// Blocks this viewer's mouse and keyboard so a click can't interrupt a
     /// macro running in the other account. Remembered across sessions.
     private var inputLocked = UserDefaults.standard.bool(forKey: "viewOnlyInput")
@@ -1663,7 +1705,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         pasteBtn.setAccessibilityIdentifier("rmacdp.pasteClipboard")
         let pasteContainer = NSView(frame: NSRect(
             x: 0, y: 0,
-            width: PauseVideoTitlebar.containerWidth(buttonWidths: [pasteBtn.intrinsicContentSize.width]),
+            width: PauseVideoTitlebar.compactWidth(buttonWidths: [pasteBtn.intrinsicContentSize.width]),
             height: PauseVideoTitlebar.height))
         PauseVideoTitlebar.install(button: pasteBtn, in: pasteContainer)
         let pasteAccessory = NSTitlebarAccessoryViewController()
@@ -1686,7 +1728,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         applyInputLockButtonContent(lockBtn, locked: inputLocked)
         let lockContainer = NSView(frame: NSRect(
             x: 0, y: 0,
-            width: PauseVideoTitlebar.containerWidth(buttonWidths: lockWidths),
+            width: PauseVideoTitlebar.compactWidth(buttonWidths: lockWidths),
             height: PauseVideoTitlebar.height))
         PauseVideoTitlebar.install(button: lockBtn, in: lockContainer)
         let lockAccessory = NSTitlebarAccessoryViewController()
@@ -1706,7 +1748,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         disconnectBtn.setAccessibilityIdentifier("rmacdp.disconnectViewer")
         let disconnectContainer = NSView(frame: NSRect(
             x: 0, y: 0,
-            width: PauseVideoTitlebar.containerWidth(buttonWidths: [disconnectBtn.intrinsicContentSize.width]),
+            width: PauseVideoTitlebar.compactWidth(buttonWidths: [disconnectBtn.intrinsicContentSize.width]),
             height: PauseVideoTitlebar.height))
         PauseVideoTitlebar.install(button: disconnectBtn, in: disconnectContainer)
         let disconnectAccessory = NSTitlebarAccessoryViewController()
@@ -1741,6 +1783,30 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         webView.evaluateJavaScript(
             "window.__rmacdpSetInputLocked && window.__rmacdpSetInputLocked(\(inputLocked));",
             completionHandler: nil)
+    }
+
+    /// Draws the pointer where the account's own agent says it is. Without a
+    /// current report, the picture keeps the position the server last sent.
+    private func startPointerFeed() {
+        guard pointerFeed == nil, let uid = getpwnam(targetAccount)?.pointee.pw_uid else { return }
+        var last: RemotePointerReport?
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard let self, !self.stopped, self.frameSeen, !self.manualVideoPaused,
+                  self.window.occlusionState.contains(.visible),
+                  let report = RemotePointerReport.read(uid: uid), report != last else { return }
+            last = report
+            self.webView.evaluateJavaScript(
+                "window.__rmacdpSetRemotePointer && window.__rmacdpSetRemotePointer(\(report.x), \(report.y), \(report.width), \(report.height));",
+                completionHandler: nil)
+        }
+        timer.tolerance = 0.02
+        RunLoop.main.add(timer, forMode: .common)
+        pointerFeed = timer
+    }
+
+    private func stopPointerFeed() {
+        pointerFeed?.invalidate()
+        pointerFeed = nil
     }
 
     @objc private func disconnectFromTitlebar() {
@@ -2088,6 +2154,7 @@ enum LogoutDelivery {
         guard !stopped else { return }
         stopped = true
 #if RMACDP_EXPERIMENTAL
+        stopPointerFeed()
         sessionProgress.hide()
         onFirstPicture = nil
 #endif

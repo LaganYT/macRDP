@@ -242,7 +242,7 @@ final class RemoteLogoutAgent {
         ackPath = "/Library/Application Support/RmacDP/acks/logout-ack-\(uid)"
     }
 
-    private var isOffConsole: Bool {
+    var isOffConsole: Bool {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
         return (session["kCGSSessionOnConsoleKey"] as? Bool) == false
     }
@@ -412,14 +412,16 @@ enum SharingDisplay {
     private static let model: UInt32 = 0x1234
 
     /// Nil when the display list cannot be read.
-    static func isAttached() -> Bool? {
+    static func attached() -> [CGDirectDisplayID]? {
         var displays = [CGDirectDisplayID](repeating: 0, count: 32)
         var count: UInt32 = 0
         guard CGGetOnlineDisplayList(UInt32(displays.count), &displays, &count) == .success else { return nil }
-        return displays.prefix(Int(count)).contains {
+        return displays.prefix(Int(count)).filter {
             CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == model
         }
     }
+
+    static func isAttached() -> Bool? { attached().map { !$0.isEmpty } }
 
     /// Signals only this account's copy of Apple's agent.
     static func signalAgents(_ signal: Int32) {
@@ -455,6 +457,61 @@ enum SharingDisplay {
             }
         }
         return false
+    }
+}
+
+/// Publishes where this account's pointer is while Screen Sharing shows it.
+///
+/// Apple's server reports the pointer only when a viewer connects, not when an
+/// app in this account, such as a macro, moves it. The report is a small
+/// user-owned file next to the readiness report. It holds only a position and
+/// exists only while the Screen Sharing display is attached.
+final class PointerReporter {
+    static let recordSize = 64
+    private let path: String
+    private var descriptor: Int32 = -1
+    private var lastRecord = ""
+    private var lastWrite = Date.distantPast
+
+    init(path: String = "\(ReadinessReporter.directory)/pointer-\(getuid())") {
+        self.path = path
+        // A report left by an earlier session is out of date.
+        unlink(path)
+    }
+
+    /// Position inside the shared desktop, then the desktop's size, padded so
+    /// that every write replaces the whole record.
+    static func record(pointer: CGPoint, displays: [CGRect]) -> String? {
+        guard let first = displays.first else { return nil }
+        let desktop = displays.dropFirst().reduce(first) { $0.union($1) }
+        guard desktop.width > 0, desktop.height > 0 else { return nil }
+        let x = min(max(pointer.x - desktop.minX, 0), desktop.width - 1)
+        let y = min(max(pointer.y - desktop.minY, 0), desktop.height - 1)
+        let text = "\(Int(x)) \(Int(y)) \(Int(desktop.width)) \(Int(desktop.height))"
+        return text.padding(toLength: recordSize - 1, withPad: " ", startingAt: 0) + "\n"
+    }
+
+    /// Writes a changed position at once and an unchanged one every 2 seconds,
+    /// so the viewer can tell a still pointer from a stopped agent.
+    func publish(_ record: String?, now: Date = Date()) {
+        guard let record else { return stop() }
+        guard record != lastRecord || now.timeIntervalSince(lastWrite) >= 2 else { return }
+        if descriptor < 0 {
+            descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+            guard descriptor >= 0 else { return }
+        }
+        let bytes = Array(record.utf8)
+        guard pwrite(descriptor, bytes, bytes.count, 0) == bytes.count else { return stop() }
+        lastRecord = record
+        lastWrite = now
+    }
+
+    func stop() {
+        guard descriptor >= 0 else { return }
+        close(descriptor)
+        descriptor = -1
+        lastRecord = ""
+        unlink(path)
     }
 }
 
@@ -506,6 +563,15 @@ func terminateUserAppsBeforeLogout() {
 
 agent.onBeforeLogout = { terminateUserAppsBeforeLogout() }
 agent.removeSharingDisplay = { SharingDisplay.remove() }
+// The account can also sign out by itself, from its Apple menu or a shortcut.
+// loginwindow waits for this app to quit, so the display is gone before then.
+let powerOffObserver = NSWorkspace.shared.notificationCenter.addObserver(
+    forName: NSWorkspace.willPowerOffNotification, object: nil, queue: nil) { _ in
+    guard agent.isOffConsole else { return }
+    if !SharingDisplay.remove() {
+        NSLog("RmacDP logout: the Screen Sharing display is still attached")
+    }
+}
 if let prewarmed = RemoteLogoutAgent.makeLogoutScript() {
     var compileErr: NSDictionary?
     _ = prewarmed.compileAndReturnError(&compileErr)
@@ -533,9 +599,22 @@ if requestDirFD >= 0 {
     requestDirWatcher = source
 }
 
+// Follow the pointer only while a viewer's display is attached. The display
+// list is read twice a second, with the poll, and the position 20 times.
+let pointerReporter = PointerReporter()
+var sharedDisplays: [CGRect] = []
+let pointerTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+    guard !sharedDisplays.isEmpty, let pointer = CGEvent(source: nil)?.location else {
+        return pointerReporter.publish(nil)
+    }
+    pointerReporter.publish(PointerReporter.record(pointer: pointer, displays: sharedDisplays))
+}
+pointerTimer.tolerance = 0.02
+
 // Reuse the existing poll. A virtual login may become a direct login later.
 let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
     agent.poll()
+    sharedDisplays = agent.isOffConsole ? (SharingDisplay.attached() ?? []).map(CGDisplayBounds) : []
     consent.offerSetup(readiness: agent.lastReadiness ?? .unknown)
 }
 timer.tolerance = 0.1

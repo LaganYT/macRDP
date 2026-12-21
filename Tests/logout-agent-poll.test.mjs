@@ -11,7 +11,7 @@ test('agent acknowledges once and rechecks the console before sending', () => {
     const agent = src.slice(src.indexOf('final class RemoteLogoutAgent'), src.indexOf('let agent = RemoteLogoutAgent()'))
         .replaceAll('/Library/Application Support/RmacDP/', './')
         .replace('st.st_uid == 0', 'st.st_uid == getuid()')
-        .replace(/private var isOffConsole: Bool \{[^]*?\n    \}/, 'private var isOffConsole: Bool { checks.removeFirst() }')
+        .replace(/var isOffConsole: Bool \{[^]*?\n    \}/, 'var isOffConsole: Bool { checks.removeFirst() }')
         .replaceAll('NSAppleScript', 'FakeScript');
     assert.ok(agent.includes('FakeScript(source:'));
     assert.ok(!agent.includes('/Library/') && !agent.includes('NSAppleScript'));
@@ -67,7 +67,7 @@ test('poll is non-reentrant, retries a failed accepted ack, and rechecks the req
         .replaceAll('/Library/Application Support/RmacDP/', './')
         .replace('st.st_uid == 0', 'st.st_uid == getuid()')
         .replace('currentStat.st_uid == 0', 'currentStat.st_uid == getuid()')
-        .replace(/private var isOffConsole: Bool \{[^]*?\n    \}/, 'private var isOffConsole: Bool { true }')
+        .replace(/var isOffConsole: Bool \{[^]*?\n    \}/, 'var isOffConsole: Bool { true }')
         .replaceAll('NSAppleScript', 'FakeScript');
     assert.ok(agent.includes('handlingRequest'));
     try {
