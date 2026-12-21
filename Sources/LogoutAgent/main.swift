@@ -332,6 +332,10 @@ final class RemoteLogoutAgent {
         }
         if let before = onBeforeLogout {
             before()
+            if let displayRemoved = removeSharingDisplay, !displayRemoved() {
+                writeAck("\(nonce):err:The Screen Sharing display is still attached, so signing out could freeze the built-in screen. Try again in 15 seconds.")
+                return
+            }
             guard isOffConsole else {
                 writeAck("\(nonce):err:Refused: session moved to the physical display.")
                 return
@@ -374,6 +378,8 @@ final class RemoteLogoutAgent {
     }
 
     var onBeforeLogout: (() -> Void)?
+    /// Returns false when the Screen Sharing display could not be removed.
+    var removeSharingDisplay: (() -> Bool)?
     var preparedLogoutScript: NSAppleScript?
 
     static func makeLogoutScript() -> NSAppleScript? {
@@ -393,6 +399,64 @@ final class RemoteLogoutAgent {
 }
 
 let agent = RemoteLogoutAgent()
+
+/// Removes this account's Screen Sharing virtual display before logout.
+///
+/// ScreensharingAgent keeps the display for 15 seconds after the viewer
+/// disconnects. If the session ends first, WindowServer destroys both together
+/// and can stop sending frames to the built-in display until a restart.
+enum SharingDisplay {
+    private static let agentPath =
+        "/System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/MacOS/ScreensharingAgent"
+    private static let vendor: UInt32 = 0x6161706c
+    private static let model: UInt32 = 0x1234
+
+    /// Nil when the display list cannot be read.
+    static func isAttached() -> Bool? {
+        var displays = [CGDirectDisplayID](repeating: 0, count: 32)
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(UInt32(displays.count), &displays, &count) == .success else { return nil }
+        return displays.prefix(Int(count)).contains {
+            CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == model
+        }
+    }
+
+    /// Signals only this account's copy of Apple's agent.
+    static func signalAgents(_ signal: Int32) {
+        var pids = [pid_t](repeating: 0, count: Int(max(proc_listallpids(nil, 0), 0)) + 64)
+        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        for pid in pids.prefix(Int(max(count, 0))) where pid > 1 {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+                  info.pbi_uid == getuid() else { continue }
+            var path = [CChar](repeating: 0, count: 4096)
+            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0,
+                  String(cString: path) == agentPath else { continue }
+            _ = kill(pid, signal)
+        }
+    }
+
+    static func remove(isAttached: () -> Bool? = SharingDisplay.isAttached,
+                       signal: (Int32) -> Void = SharingDisplay.signalAgents,
+                       wait: (TimeInterval) -> Void = {
+                           RunLoop.current.run(until: Date().addingTimeInterval($0))
+                       }) -> Bool {
+        if isAttached() == false { return true }
+        for attempt in [SIGTERM, SIGKILL] {
+            signal(attempt)
+            for _ in 0..<10 {
+                wait(0.1)
+                if isAttached() == false {
+                    // Let WindowServer finish the display change before logout.
+                    wait(0.25)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+}
 
 /// Closes regular user apps in this off-console session before kAEReallyLogOut
 /// so stubborn apps (e.g. RobloxPlayer) cannot block or abort macOS logout.
@@ -441,6 +505,7 @@ func terminateUserAppsBeforeLogout() {
 }
 
 agent.onBeforeLogout = { terminateUserAppsBeforeLogout() }
+agent.removeSharingDisplay = { SharingDisplay.remove() }
 if let prewarmed = RemoteLogoutAgent.makeLogoutScript() {
     var compileErr: NSDictionary?
     _ = prewarmed.compileAndReturnError(&compileErr)
