@@ -598,6 +598,61 @@ describe('JS window.__rmacdpSetLocalViewOnly', () => {
         assert.equal(rfb._viewOnly, true);
     });
 
+    function loadInputLock(rfb) {
+        const start = ardHtmlSource.indexOf('window.__rmacdpSetInputLocked = (locked) => {');
+        assert.notEqual(start, -1, 'missing __rmacdpSetInputLocked in ard.html');
+        const end = ardHtmlSource.indexOf('\n        };', start) + '\n        };'.length;
+        const window = {};
+        const document = { documentElement: { classList: { toggle() {} } } };
+        vm.runInContext('let ardInputLocked = false;\n' + ardHtmlSource.slice(start, end),
+                        vm.createContext({ UI: { rfb }, window, document }));
+        return window.__rmacdpSetInputLocked;
+    }
+
+    it('View Only releases held input, then blocks it without changing the server mode', () => {
+        const { rfb, sent } = loadArdControlMode({ _ardControlMode: 1, _ardPauseViewOnly: false });
+        const calls = [];
+        Object.defineProperty(rfb, 'viewOnly', {
+            get() { return this._viewOnly; },
+            set(value) { calls.push(value); this._viewOnly = value; },
+        });
+        rfb._viewOnly = false;
+        rfb._ardReleaseHeldInput = () => calls.push('release');
+        const setInputLocked = loadInputLock(rfb);
+
+        assert.equal(setInputLocked(true), true);
+        assert.deepEqual(calls, ['release', true]);
+        assert.deepEqual(sent, []);
+
+        rfb.ardControlMode = 1;
+        assert.equal(rfb._viewOnly, true, 'a mode change must not reopen input');
+
+        setInputLocked(false);
+        assert.equal(rfb._viewOnly, false);
+    });
+
+    it('View Only and Pause Video do not release each other', () => {
+        const rfb = { viewOnly: false, ardControlMode: 1, _ardDisplaySwitch: null };
+        const { setLocalViewOnly } = loadLocalViewOnly(rfb);
+        const setInputLocked = loadInputLock(rfb);
+
+        setInputLocked(true);
+        setLocalViewOnly(true);
+        setLocalViewOnly(false);
+        assert.equal(rfb.viewOnly, true, 'resuming the picture keeps View Only');
+
+        setLocalViewOnly(true);
+        setInputLocked(false);
+        assert.equal(rfb.viewOnly, true, 'the pause still owns the gate');
+        setLocalViewOnly(false);
+        assert.equal(rfb.viewOnly, false);
+    });
+
+    it('macro input forwarded from other apps still reaches the desktop in View Only', () => {
+        const forward = extractPatchFunction('RFB.prototype.ardForwardForeignInput = function', '\n};');
+        assert.doesNotMatch(forward, /_ardInputLocked/);
+    });
+
     it('reports failure without a connection instead of throwing', () => {
         const { setLocalViewOnly } = loadLocalViewOnly(null);
         assert.equal(setLocalViewOnly(true), false);

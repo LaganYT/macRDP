@@ -192,6 +192,9 @@ RFB.prototype._negotiateProtocolVersion = function () {
             // Pause Video owns the local viewOnly gate while this is set:
             // control-mode changes must not re-open input behind the pause.
             this._ardPauseViewOnly = this._ardPauseViewOnly ?? false;
+            // View Only: the user locked local input. Survives mode changes.
+            this._ardInputLocked = this._ardInputLocked ?? false;
+            this._ardRemotePointerPos = null;
             this._ardDisplaySwitchTimeoutMs =
                 this._ardDisplaySwitchTimeoutMs ?? ardDisplaySwitchTimeoutMs;
             this._ardRemoteUser = '';
@@ -1357,6 +1360,55 @@ RFB.prototype._ardSetPredefinedCursor = function (id) {
     this._canvas.style.cursor = name;
 };
 
+// The remote account's own pointer, drawn over the picture. The canvas cursor
+// follows the local mouse, so it can't show where the remote pointer is while
+// something else, such as a macro, moves it. It is hidden while the local mouse
+// is over the picture and in control, because both pointers are then the same.
+RFB.prototype._ardDrawRemotePointer = function () {
+    if (typeof document === 'undefined' || !this._canvas || !document.body) return;
+    let el = document.getElementById('rmacdp_remote_pointer');
+    const pos = this._ardRemotePointerPos;
+    const rect = this._canvas.getBoundingClientRect();
+    if (!pos || !(this._fbWidth > 0) || !(rect.width > 0) ||
+        (!this._viewOnly && this._canvas.matches(':hover'))) {
+        if (el) el.style.visibility = 'hidden';
+        return;
+    }
+    if (!el) {
+        el = document.createElement('canvas');
+        el.id = 'rmacdp_remote_pointer';
+        document.body.appendChild(el);
+    }
+    // Shapes below 1000 are system cursors without an image: draw an arrow.
+    const shape = this._ardCursorCache.get(this._ardCurrentCursorId) || null;
+    if (el.ardShape !== shape || !el.width || el.ardOwner !== this) {
+        el.ardShape = shape;
+        el.ardOwner = this;
+        el.width = shape ? shape.w : 14;
+        el.height = shape ? shape.h : 21;
+        const ctx = el.getContext('2d');
+        if (shape) {
+            ctx.putImageData(new ImageData(new Uint8ClampedArray(shape.rgba), shape.w, shape.h), 0, 0);
+        } else {
+            ctx.beginPath();
+            for (const [x, y] of [[1, 1], [1, 17], [5, 13], [8, 20], [10, 19], [7, 12], [13, 12]]) {
+                ctx.lineTo(x, y);
+            }
+            ctx.closePath();
+            ctx.fillStyle = '#000';
+            ctx.strokeStyle = '#fff';
+            ctx.fill();
+            ctx.stroke();
+        }
+    }
+    const scale = rect.width / this._fbWidth;
+    el.style.left = (rect.left + pos.x * scale - (shape ? shape.hotx : 1)) + 'px';
+    el.style.top = (rect.top + pos.y * scale - (shape ? shape.hoty : 1)) + 'px';
+    // A game can hide the pointer while it still has a position.
+    el.style.opacity = this._ardCursorVisible ? '1' : '0.5';
+    el.style.visibility = 'visible';
+};
+
 // Cursor visibility helpers
 RFB.prototype._ardSetEmptyCursor = function () {
     const empty = new Uint8Array(4); // 1x1 transparent
@@ -1683,7 +1735,7 @@ Object.defineProperty(RFB.prototype, 'ardControlMode', {
         // Pause Video owns viewOnly until it is released; a mode change must
         // not re-open local input behind the pause.
         if (!this._ardPauseViewOnly) {
-            this._viewOnly = (mode === 0);
+            this._viewOnly = (mode === 0) || !!this._ardInputLocked;
         }
         if (this._rfbConnectionState === 'connected' && this._rfbAppleARD) {
             this._ardServerControlMode = mode;
@@ -2078,6 +2130,8 @@ RFB.prototype._handleRect = function () {
             case pseudoEncodingArdCursorPos:  // 1100
                 Log.Debug("ARD: CursorPos — x=" + this._FBU.x + ", y=" + this._FBU.y);
                 this._cursor.move(this._FBU.x, this._FBU.y);
+                this._ardRemotePointerPos = { x: this._FBU.x, y: this._FBU.y };
+                this._ardDrawRemotePointer();
                 return true;
 
             case pseudoEncodingArdDisplayInfo:  // 1101

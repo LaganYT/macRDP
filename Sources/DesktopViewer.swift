@@ -604,6 +604,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
             // any pending request now instead of waiting for its deadline.
             if !connectionUp { finishLogout(false) }
 #if RMACDP_EXPERIMENTAL
+            if connectionUp { applyInputLock() }
             // A dropped (or re-established) connection invalidates any pause
             // claim: the page starts each connection unpaused.
             if !connectionUp { resetManualVideoPause() } else { updatePauseVideoButton() }
@@ -690,6 +691,10 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     private var manualVideoPaused = false
     private var pauseVideoButton: NSButton?
     private var pasteClipboardButton: NSButton?
+    private var viewOnlyButton: NSButton?
+    /// Blocks this viewer's mouse and keyboard so a click can't interrupt a
+    /// macro running in the other account. Remembered across sessions.
+    private var inputLocked = UserDefaults.standard.bool(forKey: "viewOnlyInput")
 
     private var disconnectTitlebarButton: NSButton?
     private var lastSyncedPasteboardCount = -1
@@ -1164,6 +1169,8 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         queryItems = LaunchQualityDefault.queryItems(base: queryItems,
                                                      request: experimentalRequest,
                                                      preferThousands: preferThousands)
+        // Start locked instead of leaving a gap before the first page call.
+        if inputLocked { queryItems.append(URLQueryItem(name: "inputLocked", value: "true")) }
 #endif
         address.queryItems = queryItems
         guard let url = address.url else { return false }
@@ -1665,6 +1672,29 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         window.addTitlebarAccessoryViewController(pasteAccessory)
         pasteClipboardButton = pasteBtn
 
+        let lockBtn = NSButton(title: "", target: self, action: #selector(toggleInputLock))
+        lockBtn.bezelStyle = .texturedRounded
+        lockBtn.controlSize = .small
+        lockBtn.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        lockBtn.imagePosition = .imageLeading
+        lockBtn.toolTip = "View Only ignores your clicks, scrolling and typing in this window. The macro keeps running."
+        lockBtn.setAccessibilityIdentifier("rmacdp.viewOnly")
+        let lockWidths = [false, true].map { locked -> CGFloat in
+            applyInputLockButtonContent(lockBtn, locked: locked)
+            return lockBtn.intrinsicContentSize.width
+        }
+        applyInputLockButtonContent(lockBtn, locked: inputLocked)
+        let lockContainer = NSView(frame: NSRect(
+            x: 0, y: 0,
+            width: PauseVideoTitlebar.containerWidth(buttonWidths: lockWidths),
+            height: PauseVideoTitlebar.height))
+        PauseVideoTitlebar.install(button: lockBtn, in: lockContainer)
+        let lockAccessory = NSTitlebarAccessoryViewController()
+        lockAccessory.view = lockContainer
+        lockAccessory.layoutAttribute = .trailing
+        window.addTitlebarAccessoryViewController(lockAccessory)
+        viewOnlyButton = lockBtn
+
         let disconnectBtn = NSButton(title: "Disconnect", target: self, action: #selector(disconnectFromTitlebar))
         disconnectBtn.bezelStyle = .texturedRounded
         disconnectBtn.controlSize = .small
@@ -1688,13 +1718,38 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
 
 
 
+    private func applyInputLockButtonContent(_ button: NSButton, locked: Bool) {
+        let title = locked ? "Take Control" : "View Only"
+        button.title = title
+        button.image = NSImage(systemSymbolName: locked ? "cursorarrow" : "eye",
+                               accessibilityDescription: title)
+        button.contentTintColor = locked ? .systemOrange : nil
+        button.setAccessibilityLabel(title)
+    }
+
+    @objc private func toggleInputLock() {
+        inputLocked.toggle()
+        UserDefaults.standard.set(inputLocked, forKey: "viewOnlyInput")
+        if let button = viewOnlyButton { applyInputLockButtonContent(button, locked: inputLocked) }
+        applyInputLock()
+        updatePauseVideoButton()
+    }
+
+    /// Gives the page the current lock. Also sent on every connection.
+    private func applyInputLock() {
+        guard !stopped else { return }
+        webView.evaluateJavaScript(
+            "window.__rmacdpSetInputLocked && window.__rmacdpSetInputLocked(\(inputLocked));",
+            completionHandler: nil)
+    }
+
     @objc private func disconnectFromTitlebar() {
         window.performClose(nil)
     }
 
     var acceptsViewerShortcuts: Bool {
         NSApp.isActive && window.isKeyWindow && connectionUp && !manualVideoPaused && !stopped
-            && frameSeen && !waitingForUser
+            && frameSeen && !waitingForUser && !inputLocked
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -1741,7 +1796,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     }
 
     @objc func pasteClipboardToRemote() {
-        guard !stopped, connectionUp, !manualVideoPaused else { return }
+        guard !stopped, connectionUp, !manualVideoPaused, !inputLocked else { return }
         syncLocalClipboardToRemote(force: true) { [weak self] in
             guard let self, !self.stopped, self.connectionUp else { return }
             // Brief delay so ARD delivers the clipboard packet before Cmd+V.
@@ -1773,7 +1828,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
             fixedMode: fixedMode, fixedVerified: fixedVerified)
         applyPauseVideoButtonContent(button, paused: manualVideoPaused)
 
-        pasteClipboardButton?.isEnabled = !stopped && connectionUp && !manualVideoPaused
+        pasteClipboardButton?.isEnabled = !stopped && connectionUp && !manualVideoPaused && !inputLocked
         disconnectTitlebarButton?.isEnabled = !stopped
         if window.isKeyWindow {
             onFocusChanged?(acceptsViewerShortcuts)
