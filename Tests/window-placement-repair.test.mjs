@@ -72,3 +72,23 @@ test('each check and repair runs in a new process', () => {
     assert.match(watcher, /status\(of: refreshArgument\) == 0/);
     assert.doesNotMatch(watcher, /placementIsStuck|refreshDisplayConfiguration|NSApplication/);
 });
+
+test('an account that signs out by itself is noticed once', () => {
+    const watch = src.slice(src.indexOf('struct ViewedSessionWatch'), src.indexOf('#endif', src.indexOf('struct ViewedSessionWatch')));
+    runSwift(String.raw`
+import Foundation
+struct ConsoleSessionEntry { var userID: uid_t? }
+${watch}
+var watch = ViewedSessionWatch()
+let both = [ConsoleSessionEntry(userID: 501), ConsoleSessionEntry(userID: 502)]
+let main = [ConsoleSessionEntry(userID: 501), ConsoleSessionEntry(userID: nil)]
+precondition(watch.ended(viewed: [502], entries: main).isEmpty, "still signing in")
+precondition(watch.ended(viewed: [502], entries: both).isEmpty)
+precondition(watch.ended(viewed: [502], entries: nil).isEmpty, "an unreadable list proves nothing")
+precondition(watch.ended(viewed: [502], entries: main) == [502])
+precondition(watch.ended(viewed: [502], entries: main).isEmpty)
+precondition(watch.ended(viewed: [502], entries: both).isEmpty)
+precondition(watch.ended(viewed: [], entries: main).isEmpty, "a closed viewer is not our concern")
+`);
+    assert.match(src, /for userID in ended where self\.logoutAttempts\[userID\] == nil \{\s*self\.stopViewer\(for: userID\)/);
+});

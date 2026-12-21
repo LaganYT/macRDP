@@ -709,7 +709,7 @@ test('source wiring connects ForeignInputShield -> DesktopViewer -> ard.html -> 
     assert.match(viewerSource, /onRequestClose/);
     assert.match(ardPatchSource, /_ardForeignKeys/);
     assert.match(mainSource, /func watchLogoutCompletion\(/);
-    assert.match(mainSource, /defaultExperimentalResolution = "1366x768"/);
+    assert.match(mainSource, /defaultExperimentalResolution = "1920x1080"/);
     assert.match(mainSource, /logoutAttempts\[userID\]/);
     assert.match(mainSource, /shieldBadge/);
     assert.match(viewerSource, /guard !stopped, connectionUp else \{ return \}/);

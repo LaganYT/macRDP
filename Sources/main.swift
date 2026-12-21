@@ -2367,6 +2367,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private var port: NWEndpoint.Port?
     private var probe: NWConnection?
     private var consoleDisplayMonitor: Timer?
+#if RMACDP_EXPERIMENTAL
+    private var viewedSessionMonitor: Timer?
+#endif
     private var memoryPressureMonitor: DispatchSourceMemoryPressure?
     private var builtInDisplayGuard = BuiltInDisplayGuard()
 
@@ -2775,7 +2778,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         sessionHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         sessionHint.textColor = .secondaryLabelColor
         let disconnectHint = NSTextField(wrappingLabelWithString:
-            "Your screen may flicker after you disconnect while RmacDP fixes a macOS window bug. It can also freeze until you restart, mostly if Set Up Logout isn’t finished, so save your work first.")
+            "Your screen may flicker after you disconnect while RmacDP fixes a macOS window bug. It can also freeze, mostly if Set Up Logout isn’t finished, and may need a restart. Save your work first.")
         disconnectHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         disconnectHint.textColor = .secondaryLabelColor
         let sessionCard = makeTintedCard(views: [sessionHeading, keepAwake, minimizeLauncher, logOutOnClose, disconnectHint, sessionHint], tint: .systemTeal)
@@ -4599,6 +4602,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         RunLoop.main.add(timer, forMode: .common)
     }
 
+#if RMACDP_EXPERIMENTAL
+    /// Closes the viewer of an account that signed out by itself. Its picture
+    /// is dead by then, and that sign-out can freeze the built-in display or
+    /// break window placement. Closing the viewer starts the repair for both.
+    private func monitorViewedSessions() {
+        guard viewedSessionMonitor == nil else { return }
+        var watch = ViewedSessionWatch()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+            guard let self, !self.desktopViewers.isEmpty else {
+                timer.invalidate()
+                self?.viewedSessionMonitor = nil
+                return
+            }
+            let ended = watch.ended(viewed: Set(self.desktopViewers.keys),
+                                    entries: self.consoleSessionEntries())
+            // A sign-out RmacDP asked for closes its own viewer.
+            for userID in ended where self.logoutAttempts[userID] == nil {
+                self.stopViewer(for: userID)
+                self.status.stringValue = "The account signed out, so its viewer was closed."
+            }
+        }
+        viewedSessionMonitor = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+#endif
+
     /// Warns on elevated memory pressure and disconnects every viewer on
     /// critical pressure. Disconnect is idempotent and nothing reconnects
     /// automatically: the user decides whether to try again.
@@ -4839,7 +4868,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 
             • Your screen may flicker, usually within 20 seconds. That is RmacDP fixing a bug that leaves new windows stuck at the top left.
 
-            • Your screen can freeze when the second account signs out, and then only a restart helps. Finish Set Up Logout first: its agent works around the known cause. It should be rare after that, but save your work in both accounts before you disconnect.
+            • Your screen can freeze when the second account signs out. Finish Set Up Logout first, because its agent avoids the known cause. If it still happens, RmacDP tries to unfreeze it within a few seconds. If your screen is frozen for more than a minute, restart your Mac.
+
+            Save your work in both accounts before you disconnect.
             """
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Cancel")
@@ -5043,6 +5074,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 #endif
             monitorBuiltInDisplay()
 #if RMACDP_EXPERIMENTAL
+            monitorViewedSessions()
             // The viewer asks main before it closes; main decides whether to log
             // the account out and stops the viewer when that attempt is over.
             viewer.onRequestClose = { [weak self, weak viewer] in
@@ -5101,6 +5133,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         }
     }
 }
+
+#if RMACDP_EXPERIMENTAL
+/// Notices when a viewed account signs out by itself, from its Apple menu.
+struct ViewedSessionWatch {
+    private var signedIn: Set<uid_t> = []
+
+    /// Accounts whose session ended since the last reading. An account counts
+    /// only after it was seen signed in, and an unreadable list changes nothing.
+    mutating func ended(viewed: Set<uid_t>, entries: [ConsoleSessionEntry]?) -> Set<uid_t> {
+        guard let entries else { return [] }
+        let present = viewed.intersection(entries.compactMap(\.userID))
+        let gone = signedIn.intersection(viewed).subtracting(present)
+        signedIn = present
+        return gone
+    }
+}
+#endif
 
 /// Starts the separate tool that repairs window placement after a Screen
 /// Sharing display goes away. It isn't part of this app's own executable:

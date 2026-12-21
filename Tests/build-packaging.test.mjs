@@ -106,6 +106,8 @@ before(() => {
     fs.cpSync(path.join(repository, 'Sources', 'Icons'), path.join(copy, 'Sources', 'Icons'), {recursive: true});
     fs.mkdirSync(path.join(copy, 'Sources', 'LogoutAgent'), { recursive: true });
     fs.writeFileSync(path.join(copy, 'Sources', 'LogoutAgent', 'main.swift'), '// scratch agent\n');
+    fs.mkdirSync(path.join(copy, 'Sources', 'WindowRepair'), { recursive: true });
+    fs.writeFileSync(path.join(copy, 'Sources', 'WindowRepair', 'main.swift'), '// scratch repair\n');
     writeExecutable(path.join(copy, 'install-logout-helper.sh'),
                     '#!/bin/sh\n# bundled installer marker\nexit 0\n');
     writeExecutable(path.join(copy, 'Sources', 'rmacdp-logout'),
@@ -176,6 +178,10 @@ test('the viewer bundles the logout setup and leaves the independent agent alone
     assert.equal(fs.statSync(agentExecutable()).mtimeMs, originalMtime);
     assert.ok(!readLog(swiftcLog).includes('LogoutAgent/main.swift'),
               'a viewer rebuild must not recompile the independent logout agent');
+
+    const repair = path.join(built, 'Contents', 'Helpers', 'rmacdp-window-repair');
+    assert.ok(fs.statSync(repair).mode & 0o111, 'the window repair tool is bundled');
+    assert.match(readLog(codesignLog), /--identifier local\.rmacdp\.window-repair/);
 
     const setup = path.join(built, 'Contents', 'Resources', 'LogoutSetup');
     assert.equal(fs.readFileSync(path.join(setup, 'install-logout-helper.sh'), 'utf8'),

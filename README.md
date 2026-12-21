@@ -13,7 +13,7 @@ RmacDP connects to Apple's built-in Screen Sharing over `127.0.0.1` using a bund
 > RmacDP uses Apple's Screen Sharing, which has macOS bugs that can affect your main account's screen after you disconnect.
 >
 > - **Your screen may flicker**, usually within 20 seconds. RmacDP briefly changes the display mode to fix a bug that leaves new windows stuck at the top left.
-> - **Your screen can freeze** when the second account signs out, and then only a restart helps. Finish [Set Up Logout](#automatic-logout-helper) before you rely on RmacDP, because its agent works around the known cause.
+> - **Your screen can freeze** when the second account signs out. Finish [Set Up Logout](#automatic-logout-helper) before you rely on RmacDP, because its agent avoids the known cause. If it still happens, RmacDP tries to unfreeze the screen within a few seconds. If it stays frozen for more than a minute, restart your Mac.
 >
 > Save your work in both accounts before you disconnect.
 
@@ -69,7 +69,7 @@ Hold **⌘** or **⌥** and tap **Tab** to cycle through remote apps. Add **Shif
 
 ## Automatic logout helper
 
-Set this up before you rely on RmacDP. Without it, signing the second account out while its Screen Sharing display is attached can freeze your built-in screen until you restart. The agent removes that display first. The helper can also request a normal logout. It asks regular apps to quit gracefully and force-closes stubborn apps after a short wait so logout doesn’t stall.
+Set this up before you rely on RmacDP. Without it, signing the second account out while its Screen Sharing display is attached can freeze your built-in screen. The agent removes that display first. The helper can also request a normal logout. It asks regular apps to quit gracefully and force-closes stubborn apps after a short wait so logout doesn’t stall.
 
 1. Select the second account in the launcher. If you see **Logout Off**, click it to turn on automatic logout. Click **Set Up Logout** and approve the macOS administrator prompt. This installs a system helper and a background agent for that account.
 2. Sign in directly to the second account. Click **Check Permission** and allow System Events. If you chose **Later**, click **Finish Setup** in the menu bar. If access was denied, choose **Open Automation** and enable System Events under **RmacDP Logout Agent**.
@@ -99,7 +99,7 @@ sudo rm -f "/Users/SHORT_NAME/Library/LaunchAgents/local.rmacdp.logout-agent.pli
 
 - **Built-in display guard:** RmacDP watches your Mac's built-in screen and automatically disconnects if macOS tries to deactivate it.
 - **Memory pressure:** If macOS hits critical memory pressure, RmacDP disconnects viewers automatically to keep your Mac responsive.
-- **Screen frozen after the second account signed out:** Restart your Mac by holding the power button. macOS stopped sending frames to the built-in display, and turning it off and on doesn't help. Check that the launcher says **Logout Ready** before you connect again.
+- **Screen frozen after the second account signed out:** Wait a minute. macOS stopped sending frames to the built-in display, and RmacDP tries to bring them back with a brief mode change. If that doesn't work, hold the power button to restart. Turning the display off and on doesn't help. To avoid this, sign the account out with **Disconnect** instead of its Apple menu. Check that the launcher says **Logout Ready** before you connect again.
 - **Windows stuck at the top left after disconnect:** macOS removed the Screen Sharing display and left your account's display configuration out of date. RmacDP checks for this for 45 seconds after a viewer closes and fixes it with a brief mode change, which can flicker. If windows are still stuck, pick another resolution in **System Settings → Displays** and switch back. You don't need to restart.
 - **Natro Macro note:** Natro Macro is Windows/AutoHotkey-only — use a macOS-compatible macro inside the second desktop.
 

@@ -6,6 +6,9 @@ import AppKit
 /// configuration can go stale. WindowServer then refuses every window move, so
 /// new windows in all apps open at the top left, under the menu bar. A real mode
 /// change on the main display refreshes it. Reapplying the current mode doesn't.
+/// If the account signed out while its display was attached, the built-in display
+/// also stops getting frames. Windows are stuck then too, and the same mode change
+/// brings the picture back.
 ///
 /// Runs as a separate short-lived process because the display can outlive the
 /// viewer by 15 seconds, and RmacDP may have quit by then. Each check and repair
