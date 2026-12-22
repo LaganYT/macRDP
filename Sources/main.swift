@@ -2441,7 +2441,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private func updateSetupGuide(_ logout: LogoutSetup) {
         let step = SetupStep.next(runtime: runtimePill.isHidden, trusted: AXIsProcessTrusted(),
             shield: inputShield.isActive, sharing: sharingReady, validAccount: logout != .invalid,
-            needsLogout: logsOutOnClose && logout != .ready)
+            needsLogout: logout != .ready)
         nextSetupStep = step
         let copy: (String, String)
         switch step {
@@ -3075,7 +3075,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private func refreshLogoutSetup() {
         let state = LogoutSetup.inspect(username)
         updateSetupGuide(state)
-        let disabled = !logsOutOnClose && state != .invalid
+        let disabled = !logsOutOnClose && state == .ready
         let hint = disabled ? "Automatic logout is off. Click to turn it on." : state.help
         styleSetupPill(logoutHelperPill, title: installingLogoutFor != nil ? "Installing…" :
                        (disabled ? "Logout Off" : state.title),
@@ -3095,7 +3095,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             }
             return
         }
-        if !logsOutOnClose {
+        // The agent also protects the screen and reports the pointer, so set it
+        // up even when automatic logout is off.
+        if !logsOutOnClose && state == .ready {
             let prompt = NSAlert()
             prompt.messageText = "Turn on automatic logout?"
             prompt.informativeText = "Closing a viewer or disconnecting will request a normal logout for its remote account. This applies to all viewers and may close apps with unsaved work."
@@ -3105,7 +3107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             logOutOnClose.state = .on
             UserDefaults.standard.set(true, forKey: "logOutOnClose")
             refreshLogoutSetup()
-            if state == .ready { return }
+            return
         }
         let alert = NSAlert()
         alert.messageText = "Automatic logout for \(target)"
@@ -3854,7 +3856,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     /// True when closing a viewer should also end the account's login, the way
     /// an RDP client logs the remote user out when its window closes.
     private var logsOutOnClose: Bool {
-        UserDefaults.standard.object(forKey: "logOutOnClose") as? Bool ?? true
+        UserDefaults.standard.object(forKey: "logOutOnClose") as? Bool ?? false
     }
 
 #if !RMACDP_EXPERIMENTAL

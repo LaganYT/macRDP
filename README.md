@@ -71,10 +71,11 @@ Hold **⌘** or **⌥** and tap **Tab** to cycle through remote apps. Add **Shif
 
 Set this up before you rely on RmacDP. Without it, signing the second account out while its Screen Sharing display is attached can freeze your built-in screen. The agent removes that display first. The helper can also request a normal logout. It asks regular apps to quit gracefully and force-closes stubborn apps after a short wait so logout doesn’t stall.
 
-1. Select the second account in the launcher. If you see **Logout Off**, click it to turn on automatic logout. Click **Set Up Logout** and approve the macOS administrator prompt. This installs a system helper and a background agent for that account.
+1. Select the second account in the launcher. Click **Set Up Logout** and approve the macOS administrator prompt. This installs a system helper and a background agent for that account.
 2. Sign in directly to the second account. Click **Check Permission** and allow System Events. If you chose **Later**, click **Finish Setup** in the menu bar. If access was denied, choose **Open Automation** and enable System Events under **RmacDP Logout Agent**.
 3. Save your work, log out of the second account and return to the launcher. **Logout Ready** means the agent last reported permission. **Check Logout** means it hasn’t been verified. **Allow Logout** means access was denied.
-4. Use **Repair Setup** if files are missing or to install a newer logout agent. Updating the viewer alone leaves the installed agent in place. All configured accounts share the agent. If setup names an account that still has the old agent loaded, save its work, sign out of that account (switching users is insufficient), then retry setup. The new agent starts at the next sign-in. Check permission again if macOS asks.
+4. Disconnecting keeps the account signed in by default. To sign it out when the viewer closes, click **Logout Off** and choose **Turn On**.
+5. Use **Repair Setup** if files are missing or to install a newer logout agent. Updating the viewer alone leaves the installed agent in place. All configured accounts share the agent. If setup names an account that still has the old agent loaded, save its work, sign out of that account (switching users is insufficient), then retry setup. The new agent starts at the next sign-in. Check permission again if macOS asks.
 
 For a manual install from the source folder, replace `SHORT_NAME` below with the second account’s short name and follow steps 2 and 3.
 

@@ -215,6 +215,12 @@ test('closing or failing a viewer never starts a logout by itself', () => {
     assert.doesNotMatch(onFailure, /requestNativeLogout|logOutAccount/);
 });
 
+test('closing a viewer keeps the account signed in unless the user opts in', () => {
+    assert.match(source, /object\(forKey: "logOutOnClose"\) as\? Bool \?\? false/);
+    assert.match(source, /if !logsOutOnClose && state == \.ready \{/,
+                 'the agent must be installable without automatic logout');
+});
+
 test('safety disconnects keep every account signed in', () => {
     assert.equal((source.match(/disconnectViewers\(loggingOut: false\)/g) || []).length, 3,
                  'display guards and memory pressure must not log out');

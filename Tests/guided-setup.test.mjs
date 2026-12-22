@@ -38,6 +38,6 @@ test('guided setup rechecks the next action and leaves system approval to the us
     assert.match(action, /case .logout: showLogoutHelperHint\(\)/);
     assert.match(action, /case .sharing: openScreenSharingSettings\(\)/);
     assert.match(action, /case .accessibility: requestAccessibilityPermission\(\)/);
-    assert.match(main, /needsLogout: logsOutOnClose && logout != .ready/);
+    assert.match(main, /needsLogout: logout != .ready/);
     assert.match(main, /setupAction.isEnabled = installingLogoutFor == nil && desktopViewers.isEmpty/);
 });
