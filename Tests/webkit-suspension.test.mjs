@@ -350,7 +350,7 @@ test('foreground input forwarding is untouched and still connection-gated', () =
     const single = between(viewerSource, 'func forwardForeignInput(_ jsonPayload: String)',
                            'func forwardForeignInputBatch');
     const batch = between(viewerSource, 'func forwardForeignInputBatch(_ jsonArrayPayload: String)',
-                          '/// Sends a two-stage RFB logout sequence');
+                          '/// Idempotent teardown.');
     for (const fn of [single, batch]) {
         assert.match(fn, /guard !stopped, connectionUp else \{ return \}/);
         assert.match(fn, /webView\.evaluateJavaScript\(/);

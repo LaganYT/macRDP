@@ -162,7 +162,7 @@ enum FixedResolutionLock {
 #endif
 
 // BEGIN remote-pointer-report
-/// The pointer position the logout agent publishes from inside the account.
+/// The pointer position the background agent publishes from inside the account.
 struct RemotePointerReport: Equatable {
     let x, y, width, height: Int
 
@@ -435,7 +435,7 @@ final class SessionProgressView: NSView {
         dirtyRect.fill()
     }
     @objc private func performAction() { action?() }
-    func show(in parent: NSView, title: String, message: String, signingOut: Bool = false,
+    func show(in parent: NSView, title: String, message: String,
               buttonTitle: String? = nil, action: (() -> Void)? = nil) {
         if superview !== parent {
             frame = parent.bounds
@@ -443,7 +443,7 @@ final class SessionProgressView: NSView {
             parent.addSubview(self)
         }
         parent.window?.makeFirstResponder(nil)
-        symbol.image = NSImage(systemSymbolName: signingOut ? "rectangle.portrait.and.arrow.right" : "desktopcomputer",
+        symbol.image = NSImage(systemSymbolName: "desktopcomputer",
                                accessibilityDescription: nil)
         heading.stringValue = title
         detail.stringValue = message
@@ -532,9 +532,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     /// credentials or server-verification prompt is excluded: those wait for
     /// the user, not for the server.
     private static let connectingTimeout: TimeInterval = 20
-    /// Longest wait for a requested logout chord to be forwarded. The request
-    /// fails closed when it expires; it is never retried.
-    private static let logoutForwardTimeout: TimeInterval = 2
     private static let maxResponseBytes = 32
     private static let maxDiagnostics = 8
 #if RMACDP_EXPERIMENTAL
@@ -640,15 +637,21 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     private var connectionUp = false {
         didSet {
             if connectionUp { timing?.mark(.connected) }
-            // A dropped connection can never deliver the logout chord: settle
-            // any pending request now instead of waiting for its deadline.
-            if !connectionUp { finishLogout(false) }
 #if RMACDP_EXPERIMENTAL
             if connectionUp { applyInputLock() }
             if connectionUp { startPointerFeed() } else { stopPointerFeed() }
             // A dropped (or re-established) connection invalidates any pause
             // claim: the page starts each connection unpaused.
             if !connectionUp { resetManualVideoPause() } else { updatePauseVideoButton() }
+            // Nobody would see the page's own message in a hidden window.
+            if !connectionUp, oldValue, isHidden {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isHidden, !self.connectionUp, !self.stopped else { return }
+                    NSApp.requestUserAttention(.informationalRequest)
+                    self.abort("hidden-connection-lost",
+                               message: "The connection to \(self.targetAccount) was lost in the background. Its apps are still open. Click Connect to go back to them.")
+                }
+            }
 #endif
         }
     }
@@ -705,20 +708,11 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
 #endif
     var onClose: (() -> Void)?
     /// Main's close policy. When set, `windowShouldClose` hands the decision to
-    /// it and returns false; main requests any logout and then stops the
-    /// viewer. The handler is cleared before it runs so the closure cannot
-    /// keep the viewer alive or be invoked twice.
+    /// it and returns false, and main hides or stops the viewer.
     var onRequestClose: (() -> Void)?
     /// Called on the main thread at most once when an already-started viewer
     /// fails. The string is safe to show to the user.
     var onFailure: ((String) -> Void)?
-    /// True once a logout chord has been requested. A second request is
-    /// answered with false instead of sending the chord twice.
-    private var logoutRequested = false
-    /// The pending request's completion. Delivery, refusal, disconnect,
-    /// timeout, and teardown all take it and call it exactly once.
-    private var logoutCompletion: ((Bool) -> Void)?
-    private var logoutDeadline: DispatchWorkItem?
 #if RMACDP_EXPERIMENTAL
     /// Experimental display requests, set by main before `start`. Empty keeps
     /// automatic sizing; one entry asks for that display; two entries ask for
@@ -730,6 +724,10 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     /// while the viewer window is occluded or unfocused.
     private var latencyActivity: NSObjectProtocol?
     private var manualVideoPaused = false
+    /// True while the viewer is closed but still connected in the background.
+    private(set) var isHidden = false
+    private var coveredCheck: DispatchWorkItem?
+    private var pictureCovered = false
     private var pauseVideoButton: NSButton?
     private var pasteClipboardButton: NSButton?
     private var viewOnlyButton: NSButton?
@@ -738,7 +736,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     /// macro running in the other account. Remembered across sessions.
     private var inputLocked = UserDefaults.standard.bool(forKey: "viewOnlyInput")
 
-    private var disconnectTitlebarButton: NSButton?
+    private var closeTitlebarButton: NSButton?
     private var lastSyncedPasteboardCount = -1
     var preferThousands = false
     var autoSyncClipboard = false
@@ -810,10 +808,12 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
                       }
                     }
                   };
+                  let retries = [];
                   const obs = new MutationObserver(() => {
                     enableControl();
-                    setTimeout(enableControl, 150);
-                    setTimeout(enableControl, 500);
+                    // Later changes need no retry once control is on.
+                    retries.forEach(clearTimeout);
+                    retries = enabledForConnection ? [] : [150, 500].map(ms => setTimeout(enableControl, ms));
                   });
                   obs.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['class', 'disabled'] });
                   enableControl();
@@ -1222,7 +1222,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         // Last-moment recheck, immediately before the page loads. The probe
         // and relay startup can take seconds; if the console owner or the
         // target's login changed, refuse instead of loading.
-        if fixedMode {
+        if experimentalRequest != nil {
             guard let fixedResolutionProblem else { return false }
             // A valid port ends the relay handshake. Session evidence can take
             // longer than that handshake, particularly after launchctl exit 125.
@@ -1655,12 +1655,59 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     }
 
     func activate() {
+#if RMACDP_EXPERIMENTAL
+        isHidden = false
+#endif
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
 #if RMACDP_EXPERIMENTAL
+    /// Hides the window and keeps the session. The page stops asking for
+    /// pictures while it's hidden, and forwarded input still works. Returns
+    /// false when there is no working session to keep.
+    func hide() -> Bool {
+        guard !stopped, connectionUp, PauseVideoTitlebar.proofsComplete(
+            frameSeen: frameSeen, dualMode: dualMode, dualVerified: dualVerified,
+            fixedMode: fixedMode, fixedVerified: fixedVerified) else { return false }
+        isHidden = true
+        window.orderOut(nil)
+        onFocusChanged?(false)
+        return true
+    }
+
+    /// Stops the picture while other windows cover this one completely, such as
+    /// a full-screen game. WebKit's own check is off, so forwarded input stays
+    /// fast. The short wait keeps window switching from restarting the picture.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        coveredCheck?.cancel()
+        if window.occlusionState.contains(.visible) {
+            setPictureCovered(false)
+            return
+        }
+        let check = DispatchWorkItem { [weak self] in
+            guard let self, !self.window.occlusionState.contains(.visible) else { return }
+            self.setPictureCovered(true)
+        }
+        coveredCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: check)
+    }
+
+    private func setPictureCovered(_ covered: Bool) {
+        guard !stopped, covered != pictureCovered else { return }
+        // Never pause before the first picture and the display size are proven.
+        if covered {
+            guard connectionUp, PauseVideoTitlebar.proofsComplete(
+                frameSeen: frameSeen, dualMode: dualMode, dualVerified: dualVerified,
+                fixedMode: fixedMode, fixedVerified: fixedVerified) else { return }
+        }
+        pictureCovered = covered
+        webView.evaluateJavaScript(
+            "window.__rmacdpSetCovered && window.__rmacdpSetCovered(\(covered));",
+            completionHandler: nil)
+    }
+
     private func installPauseVideoAccessory() {
         let button = NSButton(title: PauseVideoTitlebar.pauseTitle,
                               target: self,
@@ -1737,25 +1784,24 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         window.addTitlebarAccessoryViewController(lockAccessory)
         viewOnlyButton = lockBtn
 
-        let disconnectBtn = NSButton(title: "Disconnect", target: self, action: #selector(disconnectFromTitlebar))
-        disconnectBtn.bezelStyle = .texturedRounded
-        disconnectBtn.controlSize = .small
-        disconnectBtn.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        disconnectBtn.image = NSImage(systemSymbolName: "power", accessibilityDescription: "Disconnect")
-        disconnectBtn.imagePosition = .imageLeading
-        disconnectBtn.contentTintColor = .systemRed
-        disconnectBtn.toolTip = "Disconnect this viewer and log the remote account out."
-        disconnectBtn.setAccessibilityIdentifier("rmacdp.disconnectViewer")
-        let disconnectContainer = NSView(frame: NSRect(
+        let closeBtn = NSButton(title: "Close", target: self, action: #selector(closeFromTitlebar))
+        closeBtn.bezelStyle = .texturedRounded
+        closeBtn.controlSize = .small
+        closeBtn.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        closeBtn.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")
+        closeBtn.imagePosition = .imageLeading
+        closeBtn.toolTip = "Hide this window. The account stays signed in and its apps keep running."
+        closeBtn.setAccessibilityIdentifier("rmacdp.closeViewer")
+        let closeContainer = NSView(frame: NSRect(
             x: 0, y: 0,
-            width: PauseVideoTitlebar.compactWidth(buttonWidths: [disconnectBtn.intrinsicContentSize.width]),
+            width: PauseVideoTitlebar.compactWidth(buttonWidths: [closeBtn.intrinsicContentSize.width]),
             height: PauseVideoTitlebar.height))
-        PauseVideoTitlebar.install(button: disconnectBtn, in: disconnectContainer)
-        let disconnectAccessory = NSTitlebarAccessoryViewController()
-        disconnectAccessory.view = disconnectContainer
-        disconnectAccessory.layoutAttribute = .trailing
-        window.addTitlebarAccessoryViewController(disconnectAccessory)
-        disconnectTitlebarButton = disconnectBtn
+        PauseVideoTitlebar.install(button: closeBtn, in: closeContainer)
+        let closeAccessory = NSTitlebarAccessoryViewController()
+        closeAccessory.view = closeContainer
+        closeAccessory.layoutAttribute = .trailing
+        window.addTitlebarAccessoryViewController(closeAccessory)
+        closeTitlebarButton = closeBtn
     }
 
 
@@ -1809,7 +1855,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         pointerFeed = nil
     }
 
-    @objc private func disconnectFromTitlebar() {
+    @objc private func closeFromTitlebar() {
         window.performClose(nil)
     }
 
@@ -1895,7 +1941,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         applyPauseVideoButtonContent(button, paused: manualVideoPaused)
 
         pasteClipboardButton?.isEnabled = !stopped && connectionUp && !manualVideoPaused && !inputLocked
-        disconnectTitlebarButton?.isEnabled = !stopped
+        closeTitlebarButton?.isEnabled = !stopped
         if window.isKeyWindow {
             onFocusChanged?(acceptsViewerShortcuts)
         }
@@ -2034,120 +2080,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
 
 #endif
 
-    /// Sends a two-stage RFB logout sequence: first it proves the remote
-    /// session belongs to `targetAccount`, then it forwards one
-    /// Option+Shift+Command+Q chord. A mismatch sends nothing.
-    ///
-    /// Delivery is proven by the page's forwarded count, not by the send being
-    /// queued. `completion` is called exactly once: true only when every event
-    /// was forwarded while still connected; false on refusal, disconnect,
-    /// identity mismatch, timeout, or teardown. The caller keeps the viewer
-    /// alive until it fires.
-    func requestLogoutShortcut(completion: @escaping (Bool) -> Void) {
-        guard !logoutRequested else {
-            completion(false)
-            return
-        }
-        logoutRequested = true
-        guard !stopped, connectionUp, !targetAccount.isEmpty else {
-            completion(false)
-            return
-        }
-        logoutCompletion = completion
-        let deadline = DispatchWorkItem { [weak self] in
-            self?.finishLogout(false)
-        }
-        logoutDeadline = deadline
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.logoutForwardTimeout,
-                                      execute: deadline)
-        // Read current UserInfo even when the info panel was never opened.
-        webView.evaluateJavaScript(
-            """
-            window.__rmacdpLogoutUser?.()
-            """
-        ) { [weak self] result, error in
-            guard let self, self.logoutCompletion != nil else { return }
-            guard error == nil, !self.stopped, self.connectionUp else {
-                self.finishLogout(false)
-                return
-            }
-            guard LogoutDelivery.identityMatches(target: self.targetAccount,
-                                                 remoteUser: result as? String) else {
-                self.finishLogout(false)
-                return
-            }
-            self.forwardLogoutShortcut()
-        }
-    }
-
-    /// Forwards the one chord and accepts only the page's real forwarded count.
-    private func forwardLogoutShortcut() {
-        webView.evaluateJavaScript(
-            "window.__rmacdpLogoutStillCurrent?.() && window.__rmacdpForwardForeignInputBatch(\(LogoutDelivery.payload));"
-        ) { [weak self] result, error in
-            guard let self, self.logoutCompletion != nil else { return }
-            guard error == nil else {
-                self.finishLogout(false)
-                return
-            }
-            let forwarded = (result as? NSNumber)?.intValue ?? (result as? Int)
-            self.finishLogout(LogoutDelivery.delivered(forwarded: forwarded,
-                                                      connectionUp: self.connectionUp,
-                                                      stopped: self.stopped))
-        }
-    }
-
-    /// Settles the pending request once. The completion is removed before it
-    /// is called, so a completion that stops the viewer cannot re-enter.
-    private func finishLogout(_ delivered: Bool) {
-        logoutDeadline?.cancel()
-        logoutDeadline = nil
-        guard let completion = logoutCompletion else { return }
-        logoutCompletion = nil
-        completion(delivered)
-    }
-
-// BEGIN logout-delivery-core
-/// Pure rules for the one RFB logout chord. The delivery path and the offline
-/// tests share these so the chord and its acceptance rules cannot drift.
-enum LogoutDelivery {
-    /// Option, Shift, Command, Q down, Q up, then the modifiers up: one chord,
-    /// eight events, with no frontmost Command+Q stage and no second send.
-    static let keyEvents: [(keysym: Int, down: Bool)] = [
-        (65513, true), (65505, true), (65515, true),
-        (113, true), (113, false),
-        (65515, false), (65505, false), (65513, false),
-    ]
-
-    static var forwardedCount: Int { keyEvents.count }
-
-    /// The exact JSON array accepted by the page's batch helper.
-    static var payload: String {
-        "[" + keyEvents.map {
-            "{\"kind\":\"key\",\"keysym\":\($0.keysym),\"down\":\($0.down)}"
-        }.joined(separator: ",") + "]"
-    }
-
-    /// The remote UserInfo name must be the account this viewer targets.
-    /// Short names compare case-insensitively; an empty target, an empty or
-    /// placeholder remote name, or any other account never matches.
-    static func identityMatches(target: String, remoteUser: String?) -> Bool {
-        let target = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let remote = (remoteUser ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !target.isEmpty, !remote.isEmpty else { return false }
-        guard remote != "system administrator" else { return false }
-        return remote == target
-    }
-
-    /// Delivery is proven by the forwarded count, not by the send being
-    /// queued: every event must be forwarded, still connected, not stopped.
-    static func delivered(forwarded: Int?, connectionUp: Bool, stopped: Bool) -> Bool {
-        guard !stopped, connectionUp, let forwarded else { return false }
-        return forwarded == forwardedCount
-    }
-}
-// END logout-delivery-core
-
     /// Idempotent teardown. Safe before, during, or after startup, including
     /// when `start` threw before the relay ever ran.
     func stop() {
@@ -2155,14 +2087,11 @@ enum LogoutDelivery {
         stopped = true
 #if RMACDP_EXPERIMENTAL
         stopPointerFeed()
+        coveredCheck?.cancel()
         sessionProgress.hide()
         onFirstPicture = nil
 #endif
-        // The close policy and any pending logout cannot outlive the page:
-        // release the handler and settle the request once, as a failure,
-        // before the web view is torn down.
         onRequestClose = nil
-        finishLogout(false)
         startupDeadline?.cancel()
         startupDeadline = nil
         startupCompletion = nil
@@ -2203,12 +2132,10 @@ enum LogoutDelivery {
         window.orderOut(nil)
     }
 
-    /// Hands close orchestration to main when it has a policy. Returning false
-    /// keeps the window open; main requests any logout and then stops the
-    /// viewer. Without a policy the window closes normally.
+    /// Hands the close to main when it has a policy. Without one the window
+    /// closes normally.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let handler = onRequestClose else { return true }
-        onRequestClose = nil
         handler()
         return false
     }

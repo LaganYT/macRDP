@@ -2036,36 +2036,26 @@
                 ardSyncQualityStops();
                 ardUpdateCurtainButton();
                 ardUpdateDisplayMenu();
-                if (document.hidden && UI.rfb.ardSetUpdatesPaused) {
-                    UI.rfb.ardSetUpdatesPaused(true);
-                }
+                if (document.hidden || ardCovered) ardSyncUpdatesPaused();
             }
         };
 
-        document.addEventListener('visibilitychange', () => {
+        // The app reports when other windows cover this one completely.
+        let ardCovered = false;
+        const ardSyncUpdatesPaused = () => {
             if (UI.rfb && UI.rfb.ardSetUpdatesPaused) {
-                UI.rfb.ardSetUpdatesPaused(document.hidden);
+                UI.rfb.ardSetUpdatesPaused(document.hidden || ardCovered);
             }
-        });
+        };
+        document.addEventListener('visibilitychange', ardSyncUpdatesPaused);
+        window.__rmacdpSetCovered = (covered) => {
+            ardCovered = !!covered;
+            ardSyncUpdatesPaused();
+        };
 
         window.__rmacdpForwardForeignInput = (ev) => {
             if (!UI.rfb || !UI.rfb.ardForwardForeignInput) return false;
             return UI.rfb.ardForwardForeignInput(ev);
-        };
-
-        // Bind the two WK calls to the same connection and UserInfo reply.
-        let logoutViewer = null;
-        let logoutUser = null;
-        window.__rmacdpLogoutUser = () => {
-            logoutViewer = UI.rfb;
-            logoutUser = logoutViewer?._ardRemoteUser || null;
-            return logoutUser;
-        };
-        window.__rmacdpLogoutStillCurrent = () => {
-            const matches = !!logoutUser && logoutViewer === UI.rfb &&
-                logoutUser === UI.rfb?._ardRemoteUser;
-            logoutViewer = logoutUser = null;
-            return matches;
         };
 
         window.__rmacdpForwardForeignInputBatch = (events) => {

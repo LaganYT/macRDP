@@ -177,6 +177,7 @@ case "decide":
                                        targetIsCurrentUser: args[3] == "true",
                                        target: accountState(args[4])) {
     case .proceed: print("proceed")
+    case .attach: print("attach")
     case .refuse(let message): print("refuse:" + message)
     }
 default:
@@ -500,6 +501,17 @@ test('only a fully proven console session and logged-out target proceeds', () =>
                  'proceed');
 });
 
+test('a signed-in target is attached to, which never sends a size', () => {
+    assert.equal(guard('decide', 'onConsole', 'currentUser', 'false', 'loggedIn'), 'attach');
+    const open = functionSlice(mainSource, 'private func openViewer(username: String)');
+    assert.match(open, /case \.attach:\s*let connectAnyway = acceptMixedPicture\(username\)[\s\S]*?guard connectAnyway else \{\s*endConnecting\(\)[\s\S]*?return\s*\}\s*pendingDisplayConfiguration = \[\]/,
+                 'a mixed picture needs a yes first');
+    const finish = functionSlice(mainSource, 'private func finishProbe');
+    assert.match(finish, /case \.attach:[^}]*guard displayConfiguration\.isEmpty else \{\s*endConnecting\(\)/,
+                 'a sign-in after the first check must not skip the warning');
+    assert.match(finish, /case \.attach: return "/, 'a size already chosen must not load after a sign-in');
+});
+
 test('every unknown or conflicting fact refuses', () => {
     const refusals = [
         ['unknown', 'currentUser', 'false', 'loggedOut'],
@@ -507,7 +519,6 @@ test('every unknown or conflicting fact refuses', () => {
         ['onConsole', 'unknown', 'false', 'loggedOut'],
         ['onConsole', 'anotherUser', 'false', 'loggedOut'],
         ['onConsole', 'currentUser', 'false', 'unknown'],
-        ['onConsole', 'currentUser', 'false', 'loggedIn'],
         ['onConsole', 'currentUser', 'true', 'loggedOut'],
         ['unknown', 'unknown', 'false', 'unknown'],
     ];
@@ -653,24 +664,25 @@ function functionSlice(source, signature) {
     return next === -1 ? rest : rest.slice(0, next + 1);
 }
 
-test('main guards a single fixed request before the probe and again before the viewer', () => {
+test('main checks the account before the probe, after it, and when the page loads', () => {
     const open = functionSlice(mainSource, 'private func openViewer(username: String)');
-    assert.match(open, /requestedDisplays\.count == 1/);
-    assert.match(open, /fixedResolutionProblem\(username: username, userID: userID\)/);
-    assert.match(open, /pendingDisplayConfiguration = requestedDisplays/);
+    assert.match(open, /await displayDecision\(username: username, userID: userID\)[\s\S]*startProbe\(\)/);
+    assert.match(open, /case \.proceed:\s*pendingDisplayConfiguration = requestedDisplays/);
 
     const finish = functionSlice(mainSource, 'private func finishProbe');
-    assert.match(finish, /let displayConfiguration = pendingDisplayConfiguration/);
-    assert.match(finish, /fixedResolutionProblem\(username: username, userID: userID\)/);
-    assert.match(finish, /viewer\.fixedResolutionProblem =/);
+    assert.match(finish, /displayConfiguration = pendingDisplayConfiguration/);
+    assert.match(finish, /await displayDecision\(username: username, userID: userID\)[\s\S]*startViewer\(\)/);
+    assert.match(finish, /viewer\.fixedResolutionProblem =[\s\S]*await self\.displayDecision/);
+    for (const source of [open, finish]) {
+        assert.match(source, /case \.refuse\(let problem\):\s*endConnecting\(\)\s*status\.stringValue = problem\s*return/);
+    }
 });
 
-test('a fixed refusal returns before any logout code', () => {
-    const finish = functionSlice(mainSource, 'private func finishProbe');
-    const refusal = finish.match(
-        /await fixedResolutionProblem\(username: username, userID: userID\)[\s\S]*?if let problem \{([\s\S]*?return)\s*\}/);
-    assert.ok(refusal, 'fixed refusal block is missing');
-    assert.doesNotMatch(refusal[1], /logOutAccount|bootout/);
+test('RmacDP never signs an account out', () => {
+    const agentSource = fs.readFileSync(new URL('../Sources/LogoutAgent/main.swift', import.meta.url), 'utf8');
+    for (const source of [mainSource, viewerSource, agentSource]) {
+        assert.doesNotMatch(source, /bootout|aevtrlgo|to log out|NSAppleScript|LogoutShortcut|logOutAccount/);
+    }
 });
 
 test('skip log scans only on decisive live session evidence, recheck after exit', () => {
@@ -684,11 +696,11 @@ test('skip log scans only on decisive live session evidence, recheck after exit'
     }
     assert.equal(guard('scan','504','125','-'), 'scan');
     assert.equal(guard('scan','504','live','-'), 'skip');
-    assert.equal(mainSource.match(/FixedResolutionGuard\.needsLoginwindowLog\(/g).length, 2);
+    assert.equal(mainSource.match(/FixedResolutionGuard\.needsLoginwindowLog\(/g).length, 1);
 });
 
 test('the production guard reads every independent evidence source', () => {
-    const problem = functionSlice(mainSource, 'private func fixedResolutionProblem');
+    const problem = functionSlice(mainSource, 'private func displayDecision');
     assert.match(problem, /\/usr\/bin\/who/);
     assert.match(problem, /\/bin\/launchctl/);
     assert.match(problem, /\/bin\/ps/);
@@ -724,7 +736,7 @@ test('the console evidence is read without changing anything', () => {
 test('the viewer rechecks right before loading and fails through abort', () => {
     const show = functionSlice(viewerSource, 'private func show(port: UInt16) async -> Bool');
     assert.match(show, /configureFixedMode\(ExperimentalDisplayRequest\.singleFixedSize/);
-    assert.match(show, /if fixedMode \{\s*guard let fixedResolutionProblem else \{ return false \}[\s\S]*?Self\.startupCheckTimeout[\s\S]*?if let problem = await fixedResolutionProblem\(\)/);
+    assert.match(show, /if experimentalRequest != nil \{\s*guard let fixedResolutionProblem else \{ return false \}[\s\S]*?Self\.startupCheckTimeout[\s\S]*?if let problem = await fixedResolutionProblem\(\)/);
     assert.match(show, /startupFailure = FixedResolutionError/);
 
     const abort = functionSlice(viewerSource, 'private func abort(');

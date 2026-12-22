@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 app=${1:-"$PWD/dist/RmacDP.app"}
 contents="$app/Contents"
 agent="$contents/Helpers/RmacDP Logout Agent.app"
-setup="$contents/Resources/LogoutSetup"
+setup="$contents/Resources/AgentSetup"
 executable="$contents/MacOS/RmacDP"
 for bundle in "$app" "$agent"; do
     /usr/bin/codesign --verify --deep --strict "$bundle"
@@ -17,11 +17,10 @@ test -x "$executable"
 test -x "$contents/MacOS/node"
 test -s "$contents/Resources/Node-LICENSE"
 test "$(plutil -extract CFBundleName raw "$contents/Info.plist")" = RmacDP
-cmp install-logout-helper.sh "$setup/install-logout-helper.sh"
-cmp Sources/rmacdp-logout "$setup/Sources/rmacdp-logout"
+cmp install-agent.sh "$setup/install-agent.sh"
 cmp Sources/viewer-relay.mjs "$contents/Resources/viewer-relay.mjs"
 cmp Sources/remote-clicker.js "$contents/Resources/noVNC-ARD/remote-clicker.js"
-diff -qr -x remote-clicker.js Vendor/noVNC-ARD "$contents/Resources/noVNC-ARD"
+diff -qr -x remote-clicker.js -x tests Vendor/noVNC-ARD "$contents/Resources/noVNC-ARD"
 for src in Sources/main.swift Sources/DesktopViewer.swift; do
     if [[ "$src" -nt "$executable" ]]; then
         echo "Viewer predates $src. Rebuild before deploying." >&2
@@ -32,4 +31,4 @@ if [[ Sources/LogoutAgent/main.swift -nt "$agent/Contents/MacOS/RmacDP Logout Ag
     echo 'The packaged agent predates its source. Rebuild the agent before the viewer.' >&2
     exit 1
 fi
-echo 'Verified signatures, logout setup, app identities, resources and source timestamps.'
+echo 'Verified signatures, agent setup, app identities, resources and source timestamps.'

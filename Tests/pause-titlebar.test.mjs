@@ -326,7 +326,6 @@ test('stable, input, login, and foreground safeguards are preserved', () => {
     assert.match(viewerSource, /disableWindowOcclusionDetection\(on: webView\)/);
     assert.match(viewerSource, /func forwardForeignInput\(_ jsonPayload: String\)/);
     assert.match(viewerSource, /func forwardForeignInputBatch\(_ jsonArrayPayload: String\)/);
-    assert.match(viewerSource, /func requestLogoutShortcut/);
     assert.match(viewerSource, /func windowShouldClose\(_ sender: NSWindow\) -> Bool/);
     assert.match(viewerSource, /guard !stopped, connectionUp else \{ return \}/);
 });

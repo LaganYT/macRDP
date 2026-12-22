@@ -1012,17 +1012,24 @@ RFB.prototype._ardSendDeferredFramebufferRequest = function () {
 
 // Ask again after 50 ms if the framebuffer still has the same dimensions.
 RFB.prototype._ardRequestFullUpdate = function (w, h) {
-    RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, w, h);
-    RFB.messages.ardAutoFBUpdate(this._sock, 1, 0, 0, w, h);
+    this._ardRequestPicture(0, 0, w, h);
 
     const sock = this._sock;
     const self = this;
     setTimeout(() => {
-        if (self._rfbConnectionState !== 'connected' ||
+        if (self._rfbConnectionState !== 'connected' || self._sock !== sock ||
             self._fbWidth !== w || self._fbHeight !== h) return;
-        RFB.messages.fbUpdateRequest(sock, false, 0, 0, w, h);
-        RFB.messages.ardAutoFBUpdate(sock, 1, 0, 0, w, h);
+        self._ardRequestPicture(0, 0, w, h);
     }, 50);
+};
+
+// Ask for the whole region once, and for pushed updates unless they are
+// paused. A resize or a new display list must not restart a paused stream.
+RFB.prototype._ardRequestPicture = function (x, y, w, h) {
+    RFB.messages.fbUpdateRequest(this._sock, false, x, y, w, h);
+    if (this._ardUpdatesPaused || this._ardManualVideoPaused ||
+        this._ardBackpressurePaused) return;
+    RFB.messages.ardAutoFBUpdate(this._sock, 1, x, y, w, h);
 };
 
 // ===================================================================
@@ -1245,10 +1252,7 @@ RFB.prototype._ardApplyDisplayInfo2 = function (info, rectW, rectH) {
     if (!this._ardDeferredFBURequest && this._rfbConnectionState === 'connected') {
         const rect = this._ardUpdateRect();
         if (rect) {
-            RFB.messages.fbUpdateRequest(this._sock, false, rect.x, rect.y,
-                                         rect.w, rect.h);
-            RFB.messages.ardAutoFBUpdate(this._sock, 1, rect.x, rect.y,
-                                         rect.w, rect.h);
+            this._ardRequestPicture(rect.x, rect.y, rect.w, rect.h);
             this._sock.flush();
         }
     }
@@ -1402,8 +1406,10 @@ RFB.prototype._ardDrawRemotePointer = function () {
         }
     }
     const scale = rect.width / this._fbWidth;
-    el.style.left = (rect.left + pos.x * scale - (shape ? shape.hotx : 1)) + 'px';
-    el.style.top = (rect.top + pos.y * scale - (shape ? shape.hoty : 1)) + 'px';
+    // A transform moves the pointer without laying out the page again.
+    el.style.transform = 'translate(' +
+        (rect.left + pos.x * scale - (shape ? shape.hotx : 1)) + 'px, ' +
+        (rect.top + pos.y * scale - (shape ? shape.hoty : 1)) + 'px)';
     // A game can hide the pointer while it still has a position.
     el.style.opacity = this._ardCursorVisible ? '1' : '0.5';
     el.style.visibility = 'visible';
@@ -1774,8 +1780,7 @@ RFB.prototype._ardQualitySwitch = function () {
     this._sendEncodings();
     RFB.messages.ardSetDisplay(this._sock, this._ardSelectedDisplay);
     if (this._fbWidth > 0 && this._fbHeight > 0) {
-        RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
-        RFB.messages.ardAutoFBUpdate(this._sock, 1, 0, 0, this._fbWidth, this._fbHeight);
+        this._ardRequestPicture(0, 0, this._fbWidth, this._fbHeight);
     }
     this._sock.flush();
     Log.Info("ARD: Quality switch (preset=" + this._ardQualityPreset + ")");

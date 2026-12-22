@@ -1,5 +1,6 @@
 #!/bin/bash
-# Build the standalone "RmacDP Logout Agent.app".
+# Build the background agent. "RmacDP Logout Agent.app" is its original name,
+# kept so that setup replaces an installed agent instead of adding another.
 #
 # The viewer packages an existing copy of this app under
 # RmacDP.app/Contents/Helpers and never rebuilds it, so the
@@ -31,7 +32,6 @@ cat > "$out/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSUIElement</key><true/>
-<key>NSAppleEventsUsageDescription</key><string>Allow this agent to ask System Events to log out this account when you disconnect from RmacDP.</string>
 </dict></plist>
 PLIST
 

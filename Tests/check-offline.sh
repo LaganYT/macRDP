@@ -31,10 +31,10 @@ else
     fail 'Swift typecheck'
 fi
 
-section 'Experimental launcher and independent logout agent'
+section 'Experimental launcher and background agent'
 /usr/bin/swiftc -typecheck -D RMACDP_EXPERIMENTAL Sources/DesktopViewer.swift Sources/main.swift || fail 'Experimental Swift typecheck'
-/usr/bin/swiftc -typecheck Sources/LogoutAgent/main.swift || fail 'Logout agent Swift typecheck'
-for script in build-app.sh bundle-node.sh build-experimental.sh build-logout-agent.sh signing-identity.sh install-logout-helper.sh Sources/rmacdp-logout; do
+/usr/bin/swiftc -typecheck Sources/LogoutAgent/main.swift || fail 'Background agent Swift typecheck'
+for script in build-app.sh bundle-node.sh build-experimental.sh build-logout-agent.sh signing-identity.sh install-agent.sh; do
     /bin/bash -n "$script" || fail "$script syntax"
 done
 

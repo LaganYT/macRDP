@@ -90,5 +90,5 @@ precondition(watch.ended(viewed: [502], entries: main).isEmpty)
 precondition(watch.ended(viewed: [502], entries: both).isEmpty)
 precondition(watch.ended(viewed: [], entries: main).isEmpty, "a closed viewer is not our concern")
 `);
-    assert.match(src, /for userID in ended where self\.logoutAttempts\[userID\] == nil \{\s*self\.stopViewer\(for: userID\)/);
+    assert.match(src, /for userID in ended \{\s*self\.stopViewer\(for: userID\)/);
 });

@@ -60,7 +60,7 @@ if [[ "${1:-}" == --system-node ]]; then system_node=true; shift; fi
 for f in Sources/Info.plist Sources/DesktopViewer.swift Sources/main.swift \
          Sources/WindowRepair/main.swift \
          Sources/remote-clicker.js Sources/viewer-relay.mjs \
-         install-logout-helper.sh Sources/rmacdp-logout; do
+         install-agent.sh; do
   [[ -f "$f" ]] || die "missing source file: $f"
 done
 [[ -d Vendor/noVNC-ARD ]] || die "missing vendor directory: Vendor/noVNC-ARD"
@@ -80,12 +80,8 @@ if plutil -extract CFBundleDisplayName raw "$plist" >/dev/null 2>&1; then
 else
   plutil -insert CFBundleDisplayName -string "$app_name" "$plist"
 fi
-ae_desc="RmacDP uses System Events to request a normal macOS logout when you close the remote desktop."
-if plutil -extract NSAppleEventsUsageDescription raw "$plist" >/dev/null 2>&1; then
-  plutil -replace NSAppleEventsUsageDescription -string "$ae_desc" "$plist"
-else
-  plutil -insert NSAppleEventsUsageDescription -string "$ae_desc" "$plist"
-fi
+# Nothing here controls another app any more.
+plutil -remove NSAppleEventsUsageDescription "$plist" 2>/dev/null || true
 # The official arm64 Node binary requires 13.5. The optional development
 # build uses the developer's own Node installation.
 target=arm64-apple-macos13.0
@@ -99,20 +95,21 @@ plutil -lint "$plist" >/dev/null
 # --- resources (all current vendor files) ----------
 cp Sources/Icons/RmacDP{Dark,Light}.icns "$stage_app/Contents/Resources/"
 ditto Vendor/noVNC-ARD "$stage_app/Contents/Resources/noVNC-ARD"
+# The page never loads its tests.
+rm -rf "$stage_app/Contents/Resources/noVNC-ARD/ard/tests"
 cp Sources/remote-clicker.js "$stage_app/Contents/Resources/noVNC-ARD/remote-clicker.js"
 cp Sources/viewer-relay.mjs "$stage_app/Contents/Resources/viewer-relay.mjs"
 
-# --- bundled logout setup ----------------------------------------------------
-# Keep the installer next to the helper source it resolves relative to itself,
-# so setup still works after the app alone is copied somewhere else:
-#   sudo bash ".../Contents/Resources/LogoutSetup/install-logout-helper.sh"
-setup_dir="$stage_app/Contents/Resources/LogoutSetup"
-mkdir -p "$setup_dir/Sources"
-cp install-logout-helper.sh "$setup_dir/install-logout-helper.sh"
-cp Sources/rmacdp-logout "$setup_dir/Sources/rmacdp-logout"
-chmod 0755 "$setup_dir/install-logout-helper.sh" "$setup_dir/Sources/rmacdp-logout"
+# --- bundled agent setup -----------------------------------------------------
+# The installer is inside the app, so setup still works after the app alone is
+# copied somewhere else:
+#   sudo bash ".../Contents/Resources/AgentSetup/install-agent.sh" ...
+setup_dir="$stage_app/Contents/Resources/AgentSetup"
+mkdir -p "$setup_dir"
+cp install-agent.sh "$setup_dir/install-agent.sh"
+chmod 0755 "$setup_dir/install-agent.sh"
 
-# --- bundled logout agent ----------------------------------------------------
+# --- bundled background agent ----------------------------------------------------
 # Package the standalone agent as-is. It is rebuilt only when it is missing:
 # an existing independent agent (and its signing identity) must survive viewer
 # rebuilds.
@@ -120,9 +117,9 @@ logout_agent_app="$PWD/RmacDP Logout Agent.app"
 if [[ ! -d "$logout_agent_app" ]]; then
   bash ./build-logout-agent.sh
 fi
-[[ -d "$logout_agent_app" ]] || die "missing logout agent: $logout_agent_app"
+[[ -d "$logout_agent_app" ]] || die "missing background agent: $logout_agent_app"
 if [[ Sources/LogoutAgent/main.swift -nt "$logout_agent_app/Contents/MacOS/RmacDP Logout Agent" ]]; then
-  die "the logout agent predates Sources/LogoutAgent/main.swift; run bash build-logout-agent.sh first"
+  die "the background agent predates Sources/LogoutAgent/main.swift; run bash build-logout-agent.sh first"
 fi
 # An agent from an older checkout may require the build Mac's OS version.
 # In that case build a compatible copy in staging, preserving the original.

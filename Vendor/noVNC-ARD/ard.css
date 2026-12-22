@@ -302,6 +302,8 @@ label.noVNC_ard_type_off {
 /* RmacDP: the remote account's own pointer, and a plain local one in View Only. */
 #rmacdp_remote_pointer {
     position: fixed;
+    left: 0;
+    top: 0;
     z-index: 5;
     pointer-events: none;
     filter: drop-shadow(0 0 1px #ff9f0a) drop-shadow(0 0 2px #ff9f0a);

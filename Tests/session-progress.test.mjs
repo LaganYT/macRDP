@@ -74,8 +74,8 @@ final class Harness {
         precondition(!overlay.isHidden)
         connectionPhase = .disconnected
         precondition(overlay.isHidden)
-        overlay.show(in:parent, title:"Signing out · test", message:"Waiting for macOS…",
-                     signingOut:true, buttonTitle:"Hide") { actions += 10 }
+        overlay.show(in:parent, title:"Still working · test", message:"Waiting for macOS…",
+                     buttonTitle:"Hide") { actions += 10 }
         precondition(!button.isHidden && button.title == "Hide")
         checkAlignment()
         button.performClick(nil)
@@ -98,21 +98,12 @@ Harness().run()
     } finally { rmSync(dir,{recursive:true,force:true}); }
 });
 
-test('cancel invalidates checks before probe and startup and never requests logout', () => {
+test('cancel invalidates checks before probe and startup and never closes apps', () => {
     const cancel = between(main, 'private func connecting(', 'private func endConnecting');
     assert.match(cancel,/connectionTicket = UUID\(\)[\s\S]*pending\?\.cancel\(\)[\s\S]*stopViewer/);
-    assert.doesNotMatch(cancel, /beginLogout|requestNativeLogout/);
+    assert.doesNotMatch(cancel, /closeApps|CloseAppsRequest/);
     const open = main.slice(main.indexOf('private func openViewer(username:'));
-    assert.equal(open.match(/guard ticket == (?:self\.)?connectionTicket/g)?.length,3);
-    assert.match(main,/nonisolated private func fixedResolutionProblem\(.*async/);
+    assert.equal(open.match(/guard ticket == (?:self\.)?connectionTicket/g)?.length,4);
+    assert.match(main,/nonisolated private func displayDecision\(.*async/);
     assert.match(viewer,/await fixedResolutionProblem\(\)[\s\S]*guard !stopped, !startupSettled[\s\S]*webView\.load/);
-});
-
-test('sign-out checks run off the UI thread, one per attempt, ignoring late results', () => {
-    assert.match(main,/nonisolated private func logoutEvidence\(.*async/);
-    const watch = between(main,'private func verifyLogoutCompletion(', 'private func finishLogoutAttempt');
-    assert.match(watch,/guard !attempt.checking[\s\S]*attempt.checking = true[\s\S]*await logoutEvidence/);
-    assert.match(watch,/timer.isValid[\s\S]*attempt.id == id[\s\S]*attempt.tracker.observe/);
-    const hide = between(main,'buttonTitle: "Hide"', '    }\n    }');
-    assert.doesNotMatch(hide,/end\(|cancelLogout|stopViewer|invalidate/);
 });

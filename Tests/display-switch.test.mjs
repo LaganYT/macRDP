@@ -42,6 +42,7 @@ const METHODS = [
     'RFB.prototype._handleWheel = function',
     'RFB.prototype._updateConnectionState = function',
     'RFB.prototype._ardUpdateRect = function',
+    'RFB.prototype._ardRequestPicture = function',
     'RFB.prototype._ardApplyDisplayInfo2 = function',
     'RFB.prototype._ardHandleDisplayInfo = function',
 ];

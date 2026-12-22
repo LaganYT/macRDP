@@ -1,406 +1,44 @@
 import AppKit
-import Carbon
 import Darwin
 
-// This agent is independent of the viewer: it never opens or launches it.
+// Runs inside the second account and never opens the viewer. The app, bundle
+// and launch argument keep their first names, so setup replaces an older agent
+// instead of adding another one. This agent never signs the account out.
+guard CommandLine.arguments.dropFirst().first == "--logout-agent", getuid() != 0 else { exit(0) }
 
-// MARK: - Automation readiness
+// BEGIN agent-files
+enum AgentFiles {
+    /// Only root can write here.
+    static let support = "/Library/Application Support/RmacDP"
+    /// Every account can add files here, but can only replace its own.
+    static let shared = "\(support)/acks"
 
-/// Whether this agent may control System Events. The raw value is exactly the
-/// content of the readiness file.
-enum AutomationReadiness: String {
-    case ready
-    case denied
-    case unknown
-}
-
-/// Publishes the Automation readiness of this account.
-///
-/// The check never prompts: an undecided permission reports `unknown` instead
-/// of showing a dialog. The report is a user-owned file in the sticky
-/// acknowledgement directory created by the installer, so the app can tell
-/// "not allowed yet" from "agent not installed" without asking for a password.
-enum ReadinessReporter {
-    static let directory = "/Library/Application Support/RmacDP/acks"
-    private static let loginwindowBundleID = "com.apple.loginwindow"
-    private static let systemEventsBundleID = "com.apple.systemevents"
-
-    static func path(for uid: uid_t = getuid()) -> String {
-        "\(directory)/readiness-\(uid)"
-    }
-
-    /// Nonprompting Automation check against loginwindow (primary fast logout
-    /// target, always running in Aqua) and System Events (fallback).
-    static func current() -> AutomationReadiness {
-        func probe(_ targetBundleID: String) -> OSStatus {
-            var address = AEAddressDesc()
-            let bundleID = Array(targetBundleID.utf8)
-            let created = bundleID.withUnsafeBytes { bytes in
-                AECreateDesc(DescType(typeApplicationBundleID), bytes.baseAddress,
-                             bytes.count, &address)
-            }
-            guard created == noErr else { return OSStatus(created) }
-            defer { AEDisposeDesc(&address) }
-            return AEDeterminePermissionToAutomateTarget(
-                &address, AEEventClass(typeWildCard), AEEventID(typeWildCard), false)
-        }
-        let lw = probe(loginwindowBundleID)
-        if lw == noErr { return .ready }
-        let se = probe(systemEventsBundleID)
-        if se == noErr { return .ready }
-        if se == OSStatus(errAEEventNotPermitted)
-            || (lw == OSStatus(errAEEventNotPermitted) && se == OSStatus(procNotFound)) {
-            return .denied
-        }
-        return .unknown
-    }
-
-    /// Writes exactly the readiness word. A private temp file plus rename keeps
-    /// readers from seeing a partial file; the sticky directory stops another
-    /// account's file from being replaced.
-    @discardableResult
-    static func publish(_ readiness: AutomationReadiness,
-                        for uid: uid_t = getuid()) -> Bool {
-        let destination = path(for: uid)
-        let temporary = "\(directory)/.readiness-\(uid)-\(getpid())-\(UInt32.random(in: 0...UInt32.max))"
-        let bytes = Array(readiness.rawValue.utf8)
-        let descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
-        guard descriptor >= 0 else {
-            NSLog("RmacDP readiness: cannot create %@ (errno %d)", temporary, errno)
-            return false
-        }
+    /// Reads a small regular file that `owner` alone can write. Anything else,
+    /// including a link or a pipe, is refused.
+    static func read(_ path: String, owner: uid_t, limit: Int = 128) -> String? {
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
-        let written = bytes.withUnsafeBytes {
-            Darwin.write(descriptor, $0.baseAddress, bytes.count)
-        }
-        guard written == bytes.count else {
-            unlink(temporary)
-            NSLog("RmacDP readiness: short write (errno %d)", errno)
-            return false
-        }
-        fsync(descriptor)
-        guard rename(temporary, destination) == 0 else {
-            unlink(temporary)
-            NSLog("RmacDP readiness: cannot publish %@ (errno %d)", destination, errno)
-            return false
-        }
-        return true
-    }
-}
-
-// MARK: - Consent
-
-enum SetupInvitation {
-    static func showRetry(currentInstall: Bool, onConsole: Bool, loginDone: Bool,
-                          readiness: AutomationReadiness) -> Bool {
-        currentInstall && onConsole && loginDone && readiness != .ready
-    }
-
-    static func shouldOffer(installation: String?, seen: String?, onConsole: Bool,
-                            loginDone: Bool, readiness: AutomationReadiness) -> Bool {
-        guard let installation, !installation.isEmpty, installation != seen else { return false }
-        return showRetry(currentInstall: true, onConsole: onConsole, loginDone: loginDone, readiness: readiness)
-    }
-
-    static func installationID() -> String? {
-        let path = "/Library/Application Support/RmacDP/installed-\(getuid())"
         var info = stat()
-        guard lstat(path, &info) == 0, info.st_uid == 0,
-              info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o022 == 0 else { return nil }
-        return "\(info.st_ino)-\(info.st_mtimespec.tv_sec)-\(info.st_mtimespec.tv_nsec)"
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_uid == owner, info.st_mode & 0o022 == 0,
+              info.st_size > 0, info.st_size <= limit else { return nil }
+        var bytes = [UInt8](repeating: 0, count: limit)
+        let count = Darwin.read(descriptor, &bytes, limit)
+        guard count > 0 else { return nil }
+        return String(decoding: bytes.prefix(count), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
+// END agent-files
 
-// Double-clicking the agent can request consent, but never triggers logout.
-final class ConsentDelegate: NSObject, NSApplicationDelegate {
-    private let invitationKey = "lastLogoutSetupInvitation"
-    private var showing = false
-
-    private let installation = SetupInvitation.installationID()
-    private var nextCheck = Date().addingTimeInterval(4)
-    private var retryItem: NSStatusItem?
-
-    private func setRetryVisible(_ visible: Bool) {
-        if !visible, let item = retryItem {
-            NSStatusBar.system.removeStatusItem(item)
-            retryItem = nil
-        } else if visible && retryItem == nil {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            item.button?.title = "Finish Setup"
-            item.button?.toolTip = "Check RmacDP logout permission"
-            item.button?.setAccessibilityLabel("Finish RmacDP logout setup")
-            item.button?.target = self
-            item.button?.action = #selector(checkPermission)
-            retryItem = item
-        }
-    }
-
-    func offerSetup(readiness: AutomationReadiness) {
-        guard !showing, Date() >= nextCheck, let installation else { return }
-        nextCheck = Date().addingTimeInterval(10)
-        let seen = UserDefaults.standard.string(forKey: invitationKey)
-        guard SetupInvitation.installationID() == installation else {
-            setRetryVisible(false)
-            nextCheck = .distantFuture
-            return
-        }
-        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-        let onConsole = session?[kCGSessionOnConsoleKey as String] as? Bool == true
-        let loginDone = session?[kCGSessionLoginDoneKey as String] as? Bool == true
-        setRetryVisible(SetupInvitation.showRetry(currentInstall: true, onConsole: onConsole,
-                                                 loginDone: loginDone, readiness: readiness))
-        guard onConsole && loginDone && seen != installation else { return }
-        guard SetupInvitation.shouldOffer(installation: installation, seen: seen,
-            onConsole: onConsole, loginDone: loginDone, readiness: readiness) else {
-            if readiness == .ready { UserDefaults.standard.set(installation, forKey: invitationKey) }
-            return
-        }
-        showing = true
-        let alert = NSAlert()
-        alert.messageText = "Finish RmacDP logout setup for \(NSUserName())"
-        alert.informativeText = "RmacDP uses System Events to log out this account when you disconnect. Checking permission won’t log you out." +
-            (readiness == .denied ? "\n\nEnable System Events for RmacDP Logout Agent in System Settings → Privacy & Security → Automation, then check again." : "")
-        alert.addButton(withTitle: "Check Permission")
-        alert.addButton(withTitle: "Later")
-        alert.informativeText += "\n\nYou can come back using Finish Setup in the menu bar."
-        NSApp.activate(ignoringOtherApps: true)
-        let response = alert.runModal()
-        showing = false
-        UserDefaults.standard.set(installation, forKey: invitationKey)
-        if response == .alertFirstButtonReturn { checkPermission() }
-    }
-
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        checkPermission()
-        return false
-    }
-
-    @objc func checkPermission() {
-        guard !showing, let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-              session[kCGSessionOnConsoleKey as String] as? Bool == true,
-              session[kCGSessionLoginDoneKey as String] as? Bool == true else { return }
-        showing = true
-        defer { showing = false }
-        NSApp.activate(ignoringOtherApps: true)
-        var error: NSDictionary?
-        let probe = NSAppleScript(source: "tell application \"System Events\" to count processes")
-        let allowed = probe?.executeAndReturnError(&error) != nil
-        let readiness: AutomationReadiness
-        if allowed {
-            readiness = .ready
-        } else if (error?[NSAppleScript.errorNumber] as? Int) == -1743 {
-            readiness = .denied
-        } else {
-            readiness = .unknown
-        }
-        let reported = ReadinessReporter.publish(readiness)
-        if allowed && reported { setRetryVisible(false) }
-        let alert = NSAlert()
-        alert.messageText = allowed ? "Logout permission is ready" : "Logout permission is missing"
-        alert.informativeText = allowed ? "Save your work, then log out of this account from the Apple menu. Return to your main account to connect." :
-            "In System Settings → Privacy & Security → Automation, allow RmacDP Logout Agent to control System Events."
-        if allowed && !reported {
-            alert.messageText = "Permission granted, but setup couldn’t save the result"
-            alert.informativeText = "Return to the launcher and choose Repair Setup for this account."
-        }
-        if readiness == .denied {
-            alert.addButton(withTitle: "Open Automation")
-            alert.addButton(withTitle: "Later")
-        }
-        if alert.runModal() == .alertFirstButtonReturn, readiness == .denied,
-           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
-            NSWorkspace.shared.open(url)
-        }
-    }
+func isOffConsole() -> Bool {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return (session["kCGSSessionOnConsoleKey"] as? Bool) == false
 }
 
-let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
-let consent = ConsentDelegate()
-app.delegate = consent
-guard CommandLine.arguments.dropFirst().first == "--logout-agent" else {
-    consent.checkPermission()
-    exit(0)
-}
-
-// Runs inside the secondary macOS user's Aqua session. Watches for a
-// root-owned logout request written by /usr/local/libexec/rmacdp-logout
-// and issues System Events "log out" from this user's own GUI context.
-final class RemoteLogoutAgent {
-    private let uid = getuid()
-    private let requestPath: String
-    private let ackPath: String
-    private let provenKey = "provenLogoutInstallation"
-    private var lastNonce: String?
-    private var handlingRequest = false
-    private(set) var lastReadiness: AutomationReadiness?
-    private var lastReadinessCheck = Date.distantPast
-    private let readinessInterval: TimeInterval = 10
-
-    init() {
-        requestPath = "/Library/Application Support/RmacDP/logout-request-\(uid)"
-        ackPath = "/Library/Application Support/RmacDP/acks/logout-ack-\(uid)"
-    }
-
-    var isOffConsole: Bool {
-        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
-        return (session["kCGSSessionOnConsoleKey"] as? Bool) == false
-    }
-
-    private func currentInstallationID() -> String? {
-        let path = "/Library/Application Support/RmacDP/installed-\(uid)"
-        var info = stat()
-        guard lstat(path, &info) == 0, info.st_uid == 0,
-              info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o022 == 0 else { return nil }
-        return "\(info.st_ino)-\(info.st_mtimespec.tv_sec)-\(info.st_mtimespec.tv_nsec)"
-    }
-
-    /// A macOS update invalidates a proof collected on the old system, so the
-    /// marker identity is bound to the running OS version.
-    private var provenFingerprint: String? {
-        guard let currentInstall = currentInstallationID() else { return nil }
-        return "\(currentInstall)|\(ProcessInfo.processInfo.operatingSystemVersionString)"
-    }
-
-    /// Rechecks Automation permission without prompting. The value is written
-    /// only when it changes, so granting access in System Settings while this
-    /// agent runs is reflected without churn.
-    func refreshReadiness(force: Bool = false) {
-        let now = Date()
-        guard force || now.timeIntervalSince(lastReadinessCheck) >= readinessInterval else { return }
-        lastReadinessCheck = now
-        var readiness = ReadinessReporter.current()
-        if readiness == .unknown,
-           let proven = provenFingerprint,
-           UserDefaults.standard.string(forKey: provenKey) == proven {
-            readiness = .ready
-        }
-        guard readiness != lastReadiness else { return }
-        if ReadinessReporter.publish(readiness) {
-            lastReadiness = readiness
-        }
-    }
-
-    @discardableResult
-    private func writeAck(_ text: String) -> Bool {
-        do {
-            try (text + "\n").write(toFile: ackPath, atomically: true, encoding: .utf8)
-            return true
-        } catch {
-            NSLog("RmacDP logout acknowledgement failed (code %ld)", (error as NSError).code)
-            return false
-        }
-    }
-
-    func poll() {
-        // App termination below runs a nested run loop, which can fire the
-        // timer and directory watcher again. Never re-enter a request in flight.
-        guard !handlingRequest else { return }
-        handlingRequest = true
-        defer { handlingRequest = false }
-        guard uid != 0 else { return }
-        refreshReadiness()
-        var st = stat()
-        guard lstat(requestPath, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_uid == 0 else { return }
-        guard let raw = try? String(contentsOfFile: requestPath, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-        let parts = raw.split(separator: ":", maxSplits: 1)
-        guard parts.count == 2,
-              let epoch = TimeInterval(parts[1]) else { return }
-        let nonce = String(parts[0])
-        guard nonce != lastNonce else { return }
-        let age = Date().timeIntervalSince1970 - epoch
-        guard age <= 30, age >= 0 else { return }
-
-        guard isOffConsole else {
-            writeAck("\(nonce):err:Refused: this session is on the physical display.")
-            return
-        }
-
-        guard writeAck("\(nonce):accepted") else { return }
-        // Only remember the nonce after the progress ack succeeds, or a
-        // transient write failure would drop the request permanently.
-        lastNonce = nonce
-        // Never act on a request withdrawn or replaced during acknowledgement.
-        guard isOffConsole,
-              let current = try? String(contentsOfFile: requestPath, encoding: .utf8),
-              current.trimmingCharacters(in: .whitespacesAndNewlines) == raw else {
-            writeAck("\(nonce):err:Session or request changed before logout.")
-            return
-        }
-        if let before = onBeforeLogout {
-            before()
-            if let displayRemoved = removeSharingDisplay, !displayRemoved() {
-                writeAck("\(nonce):err:The Screen Sharing display is still attached, so signing out could freeze the built-in screen. Try again in 15 seconds.")
-                return
-            }
-            guard isOffConsole else {
-                writeAck("\(nonce):err:Refused: session moved to the physical display.")
-                return
-            }
-            // The preparation can take seconds. Re-check the request and its
-            // lifetime before sending logout, and leave the session alone if
-            // the helper withdrew it or the request aged out.
-            var currentStat = stat()
-            guard lstat(requestPath, &currentStat) == 0,
-                  (currentStat.st_mode & S_IFMT) == S_IFREG,
-                  currentStat.st_uid == 0,
-                  let currentRequest = try? String(contentsOfFile: requestPath, encoding: .utf8),
-                  currentRequest.trimmingCharacters(in: .whitespacesAndNewlines) == raw else {
-                writeAck("\(nonce):err:Session or request changed during logout preparation.")
-                return
-            }
-            let currentAge = Date().timeIntervalSince1970 - epoch
-            guard currentAge <= 30, currentAge >= 0 else {
-                writeAck("\(nonce):err:Logout request expired before logout could complete.")
-                return
-            }
-        }
-        var errorDict: NSDictionary?
-        let script = preparedLogoutScript ?? Self.makeLogoutScript()
-        if script?.executeAndReturnError(&errorDict) != nil {
-            if let proven = provenFingerprint {
-                UserDefaults.standard.set(proven, forKey: provenKey)
-            }
-            ReadinessReporter.publish(.ready)
-            lastReadiness = .ready
-            writeAck("\(nonce):ok")
-        } else {
-            // A failed logout must clear any old proof immediately instead of
-            // reporting readiness that no longer holds.
-            UserDefaults.standard.removeObject(forKey: provenKey)
-            let msg = (errorDict?[NSAppleScript.errorMessage] as? String)
-                ?? "System Events denied the logout request."
-            writeAck("\(nonce):err:\(msg)")
-        }
-    }
-
-    var onBeforeLogout: (() -> Void)?
-    /// Returns false when the Screen Sharing display could not be removed.
-    var removeSharingDisplay: (() -> Bool)?
-    var preparedLogoutScript: NSAppleScript?
-
-    static func makeLogoutScript() -> NSAppleScript? {
-        // Try kAEReallyLogOut first (same normal graceful logout as ⌥⇧⌘Q,
-        // without the 60-second confirmation dialog). Fall back to System
-        // Events if loginwindow Automation is not authorized.
-        NSAppleScript(source: """
-            with timeout of 25 seconds
-                try
-                    tell application "loginwindow" to «event aevtrlgo»
-                on error
-                    tell application "System Events" to log out
-                end try
-            end timeout
-            """)
-    }
-}
-
-let agent = RemoteLogoutAgent()
-
-/// Removes this account's Screen Sharing virtual display before logout.
+/// Removes this account's Screen Sharing virtual display before the
+/// account signs out.
 ///
 /// ScreensharingAgent keeps the display for 15 seconds after the viewer
 /// disconnects. If the session ends first, WindowServer destroys both together
@@ -450,7 +88,7 @@ enum SharingDisplay {
             for _ in 0..<10 {
                 wait(0.1)
                 if isAttached() == false {
-                    // Let WindowServer finish the display change before logout.
+                    // Let WindowServer finish the display change before the session ends.
                     wait(0.25)
                     return true
                 }
@@ -464,7 +102,7 @@ enum SharingDisplay {
 ///
 /// Apple's server reports the pointer only when a viewer connects, not when an
 /// app in this account, such as a macro, moves it. The report is a small
-/// user-owned file next to the readiness report. It holds only a position and
+/// user-owned file in the shared folder the installer creates. It holds only a position and
 /// exists only while the Screen Sharing display is attached.
 final class PointerReporter {
     static let recordSize = 64
@@ -473,7 +111,7 @@ final class PointerReporter {
     private var lastRecord = ""
     private var lastWrite = Date.distantPast
 
-    init(path: String = "\(ReadinessReporter.directory)/pointer-\(getuid())") {
+    init(path: String = "\(AgentFiles.shared)/pointer-\(getuid())") {
         self.path = path
         // A report left by an earlier session is out of date.
         unlink(path)
@@ -515,11 +153,9 @@ final class PointerReporter {
     }
 }
 
-/// Closes regular user apps in this off-console session before kAEReallyLogOut
-/// so stubborn apps (e.g. RobloxPlayer) cannot block or abort macOS logout.
-/// Runs sequentially before loginwindow logout so WindowServer teardown never races.
-func terminateUserAppsBeforeLogout() {
-    let myPID = getpid()
+/// Closes regular user apps in this account, except the ones macOS itself runs.
+/// Returns how many are still open.
+func closeUserApps(graceful: TimeInterval = 5, forced: TimeInterval = 2) -> Int {
     let protectedBundles: Set<String> = [
         "com.apple.finder",
         "com.apple.dock",
@@ -528,97 +164,124 @@ func terminateUserAppsBeforeLogout() {
     ]
     let targets = NSWorkspace.shared.runningApplications.filter { app in
         app.activationPolicy == .regular
-            && app.processIdentifier != myPID
+            && app.processIdentifier != getpid()
             && !app.isTerminated
             && !protectedBundles.contains(app.bundleIdentifier?.lowercased() ?? "")
     }
-    guard !targets.isEmpty else { return }
-
-    // Step 1: Ask every regular app to quit gracefully (up to 1.5s).
-    // Together with the forced wait and settle below (2.25s total), this
-    // stays inside rmacdp-logout's 28s acknowledgement window with the 25s
-    // AppleScript timeout in makeLogoutScript().
-    for app in targets {
-        _ = app.terminate()
-    }
-    let gracefulDeadline = Date().addingTimeInterval(1.5)
-    while Date() < gracefulDeadline, targets.contains(where: { !$0.isTerminated }) {
-        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.1))
-    }
-
-    // Step 2: Force-terminate any stubborn app that ignored quit (up to 0.5s).
-    let stubborn = targets.filter { !$0.isTerminated }
-    if !stubborn.isEmpty {
-        for app in stubborn {
-            _ = app.forceTerminate()
-        }
-        let forceDeadline = Date().addingTimeInterval(0.5)
-        while Date() < forceDeadline, stubborn.contains(where: { !$0.isTerminated }) {
+    func open() -> [NSRunningApplication] { targets.filter { !$0.isTerminated } }
+    func wait(_ seconds: TimeInterval) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline, !open().isEmpty {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.1))
         }
-        // Brief settle so WindowServer cleans up force-closed surfaces before kAEReallyLogOut.
-        Thread.sleep(forTimeInterval: 0.25)
     }
+    targets.forEach { _ = $0.terminate() }
+    wait(graceful)
+    open().forEach { _ = $0.forceTerminate() }
+    wait(forced)
+    return open().count
 }
 
-agent.onBeforeLogout = { terminateUserAppsBeforeLogout() }
-agent.removeSharingDisplay = { SharingDisplay.remove() }
-// The account can also sign out by itself, from its Apple menu or a shortcut.
+// BEGIN close-apps-watcher
+/// Closes this account's apps when the account that set RmacDP up asks for it.
+///
+/// Any account can put a file in the shared folder, so the request must belong
+/// to the account the installer recorded in a file only root can write.
+final class CloseAppsWatcher {
+    private let requestPath: String
+    private let answerPath: String
+    private let controllerPath: String
+    private let controllerOwner: uid_t
+    private let offConsole: () -> Bool
+    private let closeApps: () -> Int
+    private var lastNonce: String?
+    private var busy = false
+
+    init(uid: uid_t = getuid(), shared: String = AgentFiles.shared, support: String = AgentFiles.support,
+         controllerOwner: uid_t = 0, offConsole: @escaping () -> Bool, closeApps: @escaping () -> Int) {
+        requestPath = "\(shared)/close-apps-\(uid)"
+        answerPath = "\(shared)/close-apps-answer-\(uid)"
+        controllerPath = "\(support)/controller-\(uid)"
+        self.controllerOwner = controllerOwner
+        self.offConsole = offConsole
+        self.closeApps = closeApps
+    }
+
+    /// The nonce of a valid request that hasn't been handled yet.
+    func pendingRequest(now: Date = Date()) -> String? {
+        guard let controller = AgentFiles.read(controllerPath, owner: controllerOwner).flatMap({ uid_t($0) }),
+              let request = AgentFiles.read(requestPath, owner: controller) else { return nil }
+        let parts = request.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, UUID(uuidString: String(parts[0])) != nil,
+              let sent = TimeInterval(parts[1]), String(parts[0]) != lastNonce else { return nil }
+        // An old request must not close apps at a later sign-in.
+        let age = now.timeIntervalSince1970 - sent
+        return age >= -1 && age <= 30 ? String(parts[0]) : nil
+    }
+
+    func check() {
+        // Waiting for apps runs the run loop, which can call this again.
+        guard !busy, let nonce = pendingRequest(), offConsole() else { return }
+        busy = true
+        defer { busy = false }
+        lastNonce = nonce
+        let remaining = closeApps()
+        do {
+            try "\(nonce):\(remaining)\n".write(toFile: answerPath, atomically: true, encoding: .utf8)
+        } catch {
+            NSLog("RmacDP agent: could not answer the close request (code %ld)", (error as NSError).code)
+        }
+    }
+}
+// END close-apps-watcher
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+
+// Reports that agents from earlier versions left behind.
+for name in ["readiness", "logout-ack"] { unlink("\(AgentFiles.shared)/\(name)-\(getuid())") }
+
+// The account can sign out by itself, from its Apple menu or a shortcut.
 // loginwindow waits for this app to quit, so the display is gone before then.
 let powerOffObserver = NSWorkspace.shared.notificationCenter.addObserver(
     forName: NSWorkspace.willPowerOffNotification, object: nil, queue: nil) { _ in
-    guard agent.isOffConsole else { return }
+    guard isOffConsole() else { return }
     if !SharingDisplay.remove() {
-        NSLog("RmacDP logout: the Screen Sharing display is still attached")
+        NSLog("RmacDP agent: the Screen Sharing display is still attached")
     }
 }
-if let prewarmed = RemoteLogoutAgent.makeLogoutScript() {
-    var compileErr: NSDictionary?
-    _ = prewarmed.compileAndReturnError(&compileErr)
-    agent.preparedLogoutScript = prewarmed
-}
-agent.refreshReadiness(force: true)
 
-// Wake immediately (<5 ms) when rmacdp-logout writes a request file, instead
-// of waiting up to 500 ms for the fallback poll timer.
-var requestDirWatcher: DispatchSourceFileSystemObject?
-let requestDirFD = open("/Library/Application Support/RmacDP", O_EVTONLY)
-if requestDirFD >= 0 {
+let closeAppsWatcher = CloseAppsWatcher(offConsole: isOffConsole, closeApps: { closeUserApps() })
+var requestSource: DispatchSourceFileSystemObject?
+let sharedFolder = open(AgentFiles.shared, O_EVTONLY | O_CLOEXEC)
+if sharedFolder >= 0 {
     let source = DispatchSource.makeFileSystemObjectSource(
-        fileDescriptor: requestDirFD,
-        eventMask: [.write, .rename, .extend, .attrib],
-        queue: .main
-    )
-    source.setEventHandler {
-        agent.poll()
-    }
-    source.setCancelHandler {
-        close(requestDirFD)
-    }
+        fileDescriptor: sharedFolder, eventMask: .write, queue: .main)
+    source.setEventHandler { closeAppsWatcher.check() }
     source.resume()
-    requestDirWatcher = source
+    requestSource = source
 }
 
-// Follow the pointer only while a viewer's display is attached. The display
-// list is read twice a second, with the poll, and the position 20 times.
+// The display list is read once a second. The pointer is read 20 times a
+// second, and only while a viewer's display is attached.
 let pointerReporter = PointerReporter()
 var sharedDisplays: [CGRect] = []
-let pointerTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
-    guard !sharedDisplays.isEmpty, let pointer = CGEvent(source: nil)?.location else {
-        return pointerReporter.publish(nil)
+var pointerTimer: Timer?
+let displayTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+    sharedDisplays = isOffConsole() ? (SharingDisplay.attached() ?? []).map(CGDisplayBounds) : []
+    if sharedDisplays.isEmpty {
+        pointerTimer?.invalidate()
+        pointerTimer = nil
+        pointerReporter.stop()
+    } else if pointerTimer == nil {
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+            guard let pointer = CGEvent(source: nil)?.location else { return pointerReporter.stop() }
+            pointerReporter.publish(PointerReporter.record(pointer: pointer, displays: sharedDisplays))
+        }
+        timer.tolerance = 0.02
+        pointerTimer = timer
     }
-    pointerReporter.publish(PointerReporter.record(pointer: pointer, displays: sharedDisplays))
 }
-pointerTimer.tolerance = 0.02
-
-// Reuse the existing poll. A virtual login may become a direct login later.
-let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-    agent.poll()
-    sharedDisplays = agent.isOffConsole ? (SharingDisplay.attached() ?? []).map(CGDisplayBounds) : []
-    consent.offerSetup(readiness: agent.lastReadiness ?? .unknown)
-}
-timer.tolerance = 0.1
-agent.poll()
-withExtendedLifetime(requestDirWatcher) {
-    app.run()
-}
+displayTimer.tolerance = 0.2
+closeAppsWatcher.check()
+withExtendedLifetime((requestSource, powerOffObserver)) { app.run() }

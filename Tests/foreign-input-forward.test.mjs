@@ -700,17 +700,12 @@ test('source wiring connects ForeignInputShield -> DesktopViewer -> ard.html -> 
     assert.match(ardHtmlSource, /UI\.rfb\.ardForwardForeignInput/);
     assert.match(viewerSource, /func forwardForeignInput\(_ jsonPayload: String\)/);
     assert.match(viewerSource, /func forwardForeignInputBatch\(_ jsonArrayPayload: String\)/);
-    assert.match(viewerSource, /func requestLogoutShortcut/);
-    assert.doesNotMatch(viewerSource, /quitFrontmostBatch|didSendLogoutShortcut/);
-    assert.match(viewerSource, /LogoutDelivery\.payload/);
     assert.match(viewerSource, /func windowShouldClose\(_ sender: NSWindow\) -> Bool/);
     assert.match(viewerSource, /func toggleManualVideoPause\(\)/);
     assert.match(viewerSource, /method_getTypeEncoding/);
     assert.match(viewerSource, /onRequestClose/);
     assert.match(ardPatchSource, /_ardForeignKeys/);
-    assert.match(mainSource, /func watchLogoutCompletion\(/);
     assert.match(mainSource, /defaultExperimentalResolution = "1920x1080"/);
-    assert.match(mainSource, /logoutAttempts\[userID\]/);
     assert.match(mainSource, /shieldBadge/);
     assert.match(viewerSource, /guard !stopped, connectionUp else \{ return \}/);
     assert.match(viewerSource, /guard !stopped, connectionUp else \{ return \}/);

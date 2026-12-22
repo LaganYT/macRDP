@@ -22,7 +22,7 @@ test('the agent reports the pointer and the viewer accepts only a current, owned
 import CoreGraphics
 import Darwin
 import Foundation
-enum ReadinessReporter { static let directory = "." }
+enum AgentFiles { static let shared = "." }
 ${reporter}
 ${report}
 let uid = getuid(), path = "./pointer-\(uid)"

@@ -21,6 +21,11 @@ function clamp255(v) {
     return v < 0 ? 0 : (v > 255 ? 255 : v);
 }
 
+// One opaque pixel as it is stored in memory (RGBA, little-endian)
+function packPixel(r, g, b) {
+    return (r | (g << 8) | (b << 16) | 0xFF000000) >>> 0;
+}
+
 // Tile cache: ring buffer of tiles decoded by partial updates.
 // Entry layout: Y[64] + Cr[15] + Cb[20], int8, zigzag order.
 const CACHE_SIZE = 65000;
@@ -584,12 +589,7 @@ export default class ArdMVSDecoder {
             if (!reuse) {
                 this._readYCbCr20(bs, this._solid);
             }
-            for (let off = 0; off < 256; off += 4) {
-                this._tileBuf[off] = this._solid[0];
-                this._tileBuf[off + 1] = this._solid[1];
-                this._tileBuf[off + 2] = this._solid[2];
-                this._tileBuf[off + 3] = 255;
-            }
+            this._tileBuf32.fill(packPixel(this._solid[0], this._solid[1], this._solid[2]));
         } else {
             if (!reuse) {
                 this._readYCbCr20(bs, this._twoColorA);
@@ -610,18 +610,16 @@ export default class ArdMVSDecoder {
 
     _renderTwoColorBitmap(bs, colorA, colorB) {
         const rowSelector = bs.readBits(8);
+        const tile = this._tileBuf32;
+        const pixelA = packPixel(colorA[0], colorA[1], colorA[2]);
+        const pixelB = packPixel(colorB[0], colorB[1], colorB[2]);
 
         for (let row = 0; row < 8; row++) {
             // Entire row is color A, or per-pixel bits
             const pixelBits = ((rowSelector >> (7 - row)) & 1)
                 ? 0xFF : bs.readBits(8);
             for (let col = 0; col < 8; col++) {
-                const off = (row * 8 + col) * 4;
-                const color = ((pixelBits >> (7 - col)) & 1) ? colorA : colorB;
-                this._tileBuf[off] = color[0];
-                this._tileBuf[off + 1] = color[1];
-                this._tileBuf[off + 2] = color[2];
-                this._tileBuf[off + 3] = 255;
+                tile[row * 8 + col] = ((pixelBits >> (7 - col)) & 1) ? pixelA : pixelB;
             }
         }
     }
@@ -696,7 +694,9 @@ export default class ArdMVSDecoder {
         // The just-decoded coefficients become the predictor for the next
         // DCT tile. Swap buffers instead of copying: the old predictor
         // buffer is zeroed at the start of the next decode.
-        this._dequantAndRender();
+        // A full update has only DC chroma, so chroma needs no transform.
+        const chroma = this._chromaQuant[0];
+        this._renderTile(idctFlat(coeffs[CB] * chroma), idctFlat(coeffs[CR] * chroma));
         this._dpcmState = coeffs;
         this._coeffs = state;
     }
@@ -768,13 +768,15 @@ export default class ArdMVSDecoder {
     // --- Dequantize + IDCT + Color Convert (all 3 planes, writes to _tileBuf) ---
 
     _dequantAndRender() {
+        this._renderTile(this._transformPlane(CB, this._chromaQuant, this._cbSpatial),
+                         this._transformPlane(CR, this._chromaQuant, this._crSpatial));
+    }
+
+    // Renders luma from _coeffs with one flat value per chroma plane, or -1
+    // for a plane that is in _cbSpatial or _crSpatial.
+    _renderTile(cbFlat, crFlat) {
         const ySpatial = this._ySpatial;
         const yFlat = this._transformPlane(0, this._lumaQuant, ySpatial);
-        if (yFlat >= 0) ySpatial.fill(yFlat);
-
-        const cbFlat = this._transformPlane(CB, this._chromaQuant, this._cbSpatial);
-        const crFlat = this._transformPlane(CR, this._chromaQuant, this._crSpatial);
-
         const tileBuf = this._tileBuf;
 
         if (cbFlat >= 0 && crFlat >= 0) {
@@ -782,6 +784,11 @@ export default class ArdMVSDecoder {
             const rAdd = CR_R_TAB[crFlat];
             const gAdd = (CB_G_TAB[cbFlat] + CR_G_TAB[crFlat]) >> 16;
             const bAdd = CB_B_TAB[cbFlat];
+            if (yFlat >= 0) {
+                this._tileBuf32.fill(packPixel(clamp255(yFlat + rAdd), clamp255(yFlat + gAdd),
+                                               clamp255(yFlat + bAdd)));
+                return;
+            }
             for (let i = 0; i < 64; i++) {
                 const yVal = ySpatial[i];
                 const off = i * 4;
@@ -793,6 +800,7 @@ export default class ArdMVSDecoder {
             return;
         }
 
+        if (yFlat >= 0) ySpatial.fill(yFlat);
         if (cbFlat >= 0) this._cbSpatial.fill(cbFlat);
         if (crFlat >= 0) this._crSpatial.fill(crFlat);
 
