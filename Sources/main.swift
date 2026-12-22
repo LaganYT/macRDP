@@ -2778,7 +2778,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         sessionHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         sessionHint.textColor = .secondaryLabelColor
         let disconnectHint = NSTextField(wrappingLabelWithString:
-            "Your screen may flicker after you disconnect while RmacDP fixes a macOS window bug. It can also freeze, mostly if Set Up Logout isn’t finished, and may need a restart. Save your work first.")
+            "Your screen may flicker after you disconnect while RmacDP fixes a macOS window bug. It can also freeze, mostly if Set Up Logout isn’t finished, and may need a restart. Signing the second account out can also leave macOS busy until you restart, so leave automatic logout off unless you need it. Save your work first.")
         disconnectHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         disconnectHint.textColor = .secondaryLabelColor
         let sessionCard = makeTintedCard(views: [sessionHeading, keepAwake, minimizeLauncher, logOutOnClose, disconnectHint, sessionHint], tint: .systemTeal)
@@ -3100,7 +3100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         if !logsOutOnClose && state == .ready {
             let prompt = NSAlert()
             prompt.messageText = "Turn on automatic logout?"
-            prompt.informativeText = "Closing a viewer or disconnecting will request a normal logout for its remote account. This applies to all viewers and may close apps with unsaved work."
+            prompt.informativeText = "Closing a viewer or disconnecting will request a normal logout for its remote account. This applies to all viewers and may close apps with unsaved work.\n\nSigning the account out can leave a macOS audio service using most of a CPU core until you restart your Mac. One Mac crashed while this was happening."
             prompt.addButton(withTitle: "Turn On")
             prompt.addButton(withTitle: "Cancel")
             guard prompt.runModal() == .alertFirstButtonReturn else { return }
@@ -4861,16 +4861,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     /// Explains once, before the first connection, what disconnecting can do
     /// to this account's screen.
     private func acceptDisconnectNotice() -> Bool {
-        let key = "acceptedDisconnectNotice"
+        let key = "acceptedDisconnectNotice2"
         if UserDefaults.standard.bool(forKey: key) { return true }
         let alert = NSAlert()
         alert.messageText = "Before you connect"
         alert.informativeText = """
-            RmacDP uses Apple’s Screen Sharing, which has two macOS bugs that can affect your own screen after you disconnect.
+            RmacDP uses Apple’s Screen Sharing, which has macOS bugs that can affect your whole Mac after you disconnect.
 
             • Your screen may flicker, usually within 20 seconds. That is RmacDP fixing a bug that leaves new windows stuck at the top left.
 
             • Your screen can freeze when the second account signs out. Finish Set Up Logout first, because its agent avoids the known cause. If it still happens, RmacDP tries to unfreeze it within a few seconds. If your screen is frozen for more than a minute, restart your Mac.
+
+            • Signing the second account out can leave a macOS audio service using most of a CPU core until you restart. One Mac crashed and restarted while this was happening. RmacDP keeps the account signed in when you disconnect to avoid this. If you do sign it out, restart your Mac when you can.
 
             Save your work in both accounts before you disconnect.
             """

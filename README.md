@@ -10,10 +10,11 @@ Run a second macOS user account in a window on your Mac so your macro can run in
 RmacDP connects to Apple's built-in Screen Sharing over `127.0.0.1` using a bundled `noVNC-ARD` viewer, and uses an input shield to keep macro events from the second account off your main desktop.
 
 > [!WARNING]
-> RmacDP uses Apple's Screen Sharing, which has macOS bugs that can affect your main account's screen after you disconnect.
+> RmacDP uses Apple's Screen Sharing, which has macOS bugs that can affect your whole Mac after you disconnect.
 >
 > - **Your screen may flicker**, usually within 20 seconds. RmacDP briefly changes the display mode to fix a bug that leaves new windows stuck at the top left.
 > - **Your screen can freeze** when the second account signs out. Finish [Set Up Logout](#automatic-logout-helper) before you rely on RmacDP, because its agent avoids the known cause. If it still happens, RmacDP tries to unfreeze the screen within a few seconds. If it stays frozen for more than a minute, restart your Mac.
+> - **Signing the second account out can leave macOS busy until you restart.** An audio service (`audiomxd`) keeps looking for the closed session and uses most of a CPU core. One Mac crashed and restarted while this was happening. RmacDP keeps the account signed in when you disconnect to avoid this. If you do sign it out, restart your Mac when you can.
 >
 > Save your work in both accounts before you disconnect.
 
@@ -101,6 +102,7 @@ sudo rm -f "/Users/SHORT_NAME/Library/LaunchAgents/local.rmacdp.logout-agent.pli
 - **Built-in display guard:** RmacDP watches your Mac's built-in screen and automatically disconnects if macOS tries to deactivate it.
 - **Memory pressure:** If macOS hits critical memory pressure, RmacDP disconnects viewers automatically to keep your Mac responsive.
 - **Screen frozen after the second account signed out:** Wait a minute. macOS stopped sending frames to the built-in display, and RmacDP tries to bring them back with a brief mode change. If that doesn't work, hold the power button to restart. Turning the display off and on doesn't help. To avoid this, sign the account out with **Disconnect** instead of its Apple menu. Check that the launcher says **Logout Ready** before you connect again.
+- **High CPU use by `audiomxd` or `launchd` after the second account signed out:** macOS still lists that account as the one using the screen, so its audio service keeps retrying a closed session. Restart your Mac to clear it. Restarting the audio service doesn't help. To avoid it, leave **Log the account out when the viewer closes** off. Reconnecting to a signed-in account also signs it out first, after asking you, which closes its apps. If a macro is running there, keep the viewer open and use **Pause Video** instead of disconnecting.
 - **Windows stuck at the top left after disconnect:** macOS removed the Screen Sharing display and left your account's display configuration out of date. RmacDP checks for this for 45 seconds after a viewer closes and fixes it with a brief mode change, which can flicker. If windows are still stuck, pick another resolution in **System Settings → Displays** and switch back. You don't need to restart.
 - **Natro Macro note:** Natro Macro is Windows/AutoHotkey-only — use a macOS-compatible macro inside the second desktop.
 
