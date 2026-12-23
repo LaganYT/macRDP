@@ -800,7 +800,6 @@ function makeConnectHarness() {
         Event,
         _origUIConnect() { UI.rfb = rfb; },
         ardClearDisplaySwitch() {},
-        ardResetDualReport() {},
         ardApplySessionChoice() { applied.push(UI.rfb._ardEmbeddedViewer); },
         ardOnSessionQuestion() {},
         ardHandleUserInfo() {},

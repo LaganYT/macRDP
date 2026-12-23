@@ -129,25 +129,21 @@ case "confirm":
     case .rejected: print("rejected")
     }
 case "proofs":
-    guard arguments.count == 6 else { fail("proofs needs 5 flags") }
+    guard arguments.count == 4 else { fail("proofs needs 3 flags") }
     let complete = PauseVideoTitlebar.proofsComplete(
         frameSeen: arguments[1] == "true",
-        dualMode: arguments[2] == "true",
-        dualVerified: arguments[3] == "true",
-        fixedMode: arguments[4] == "true",
-        fixedVerified: arguments[5] == "true")
+        fixedMode: arguments[2] == "true",
+        fixedVerified: arguments[3] == "true")
     print(complete ? "complete" : "incomplete")
 case "enabled":
-    guard arguments.count == 9 else { fail("enabled needs 8 flags") }
+    guard arguments.count == 7 else { fail("enabled needs 6 flags") }
     let enabled = PauseVideoTitlebar.buttonEnabled(
         stopped: arguments[1] == "true",
         connectionUp: arguments[2] == "true",
         paused: arguments[3] == "true",
         frameSeen: arguments[4] == "true",
-        dualMode: arguments[5] == "true",
-        dualVerified: arguments[6] == "true",
-        fixedMode: arguments[7] == "true",
-        fixedVerified: arguments[8] == "true")
+        fixedMode: arguments[5] == "true",
+        fixedVerified: arguments[6] == "true")
     print(enabled ? "enabled" : "disabled")
 case "width":
     let widths = arguments.dropFirst().map { CGFloat(Double($0) ?? 0) }
@@ -271,35 +267,30 @@ test('a stale page answer can never relabel a reconnect', () => {
 });
 
 test('pause needs a first frame before it can suspend anything', () => {
-    assert.equal(run('proofs', 'false', 'false', 'false', 'false', 'false')[0], 'incomplete');
-    assert.equal(run('proofs', 'true', 'false', 'false', 'false', 'false')[0], 'complete');
-});
-
-test('pause waits for the second display in dual mode', () => {
-    assert.equal(run('proofs', 'true', 'true', 'false', 'false', 'false')[0], 'incomplete');
-    assert.equal(run('proofs', 'true', 'true', 'true', 'false', 'false')[0], 'complete');
+    assert.equal(run('proofs', 'false', 'false', 'false')[0], 'incomplete');
+    assert.equal(run('proofs', 'true', 'false', 'false')[0], 'complete');
 });
 
 test('pause waits for the fixed size in fixed mode', () => {
-    assert.equal(run('proofs', 'true', 'false', 'false', 'true', 'false')[0], 'incomplete');
-    assert.equal(run('proofs', 'true', 'false', 'false', 'true', 'true')[0], 'complete');
+    assert.equal(run('proofs', 'true', 'true', 'false')[0], 'incomplete');
+    assert.equal(run('proofs', 'true', 'true', 'true')[0], 'complete');
 });
 
 test('the pause button only enables once pausing cannot hide a pending proof', () => {
     // Connected and unpaused without proofs: disabled.
     assert.equal(run('enabled', 'false', 'true', 'false',
-                     'false', 'false', 'false', 'false', 'false')[0], 'disabled');
+                     'false', 'false', 'false')[0], 'disabled');
     // First frame in: enabled for a stable session.
     assert.equal(run('enabled', 'false', 'true', 'false',
-                     'true', 'false', 'false', 'false', 'false')[0], 'enabled');
+                     'true', 'false', 'false')[0], 'enabled');
     // Paused: Resume stays available even after a proof is lost.
     assert.equal(run('enabled', 'false', 'true', 'true',
-                     'true', 'true', 'false', 'false', 'false')[0], 'enabled');
+                     'true', 'false', 'false')[0], 'enabled');
     // Disconnected or stopped: disabled even while paused.
     assert.equal(run('enabled', 'false', 'false', 'true',
-                     'true', 'false', 'false', 'false', 'false')[0], 'disabled');
+                     'true', 'false', 'false')[0], 'disabled');
     assert.equal(run('enabled', 'true', 'true', 'true',
-                     'true', 'false', 'false', 'false', 'false')[0], 'disabled');
+                     'true', 'false', 'false')[0], 'disabled');
 });
 
 test('pause never cancels a loss deadline and resume re-arms what is unverified', () => {
@@ -308,10 +299,8 @@ test('pause never cancels a loss deadline and resume re-arms what is unverified'
                                       viewerSource.indexOf('private static func invokeBoolSetter'));
     assert.match(toggle, /PauseVideoTitlebar\.proofsComplete\(/);
     assert.doesNotMatch(toggle, /cancelFirstFrameDeadline\(\)/);
-    assert.doesNotMatch(toggle, /cancelDualDeadline\(\)/);
     assert.doesNotMatch(toggle, /cancelFixedDeadline\(\)/);
     assert.match(toggle, /armFirstFrameDeadline\(\)/);
-    assert.match(toggle, /dualCheckpoint\(\)/);
     assert.match(toggle, /armFixedDeadline\(\)/);
 });
 
@@ -326,7 +315,6 @@ test('stable, input, login, and foreground safeguards are preserved', () => {
     assert.match(viewerSource, /disableWindowOcclusionDetection\(on: webView\)/);
     assert.match(viewerSource, /func forwardForeignInput\(_ jsonPayload: String\)/);
     assert.match(viewerSource, /func forwardForeignInputBatch\(_ jsonArrayPayload: String\)/);
-    assert.match(viewerSource, /func requestLogoutShortcut/);
     assert.match(viewerSource, /func windowShouldClose\(_ sender: NSWindow\) -> Bool/);
     assert.match(viewerSource, /guard !stopped, connectionUp else \{ return \}/);
 });

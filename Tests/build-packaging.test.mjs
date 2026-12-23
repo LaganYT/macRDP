@@ -100,18 +100,16 @@ before(() => {
     fs.mkdirSync(path.join(copy, 'Sources'), { recursive: true });
     fs.copyFileSync(path.join(repository, 'Sources', 'Info.plist'),
                     path.join(copy, 'Sources', 'Info.plist'));
-    for (const file of ['DesktopViewer.swift', 'main.swift', 'remote-clicker.js', 'viewer-relay.mjs']) {
+    for (const file of ['DesktopViewer.swift', 'main.swift', 'remote-clicker.js', 'viewer-relay.mjs', 'session-keeper.mjs']) {
         fs.writeFileSync(path.join(copy, 'Sources', file), `// scratch ${file}\n`);
     }
     fs.cpSync(path.join(repository, 'Sources', 'Icons'), path.join(copy, 'Sources', 'Icons'), {recursive: true});
     fs.mkdirSync(path.join(copy, 'Sources', 'LogoutAgent'), { recursive: true });
     fs.writeFileSync(path.join(copy, 'Sources', 'LogoutAgent', 'main.swift'), '// scratch agent\n');
-    writeExecutable(path.join(copy, 'install-logout-helper.sh'),
+    fs.mkdirSync(path.join(copy, 'Sources', 'WindowRepair'), { recursive: true });
+    fs.writeFileSync(path.join(copy, 'Sources', 'WindowRepair', 'main.swift'), '// scratch repair\n');
+    writeExecutable(path.join(copy, 'install-agent.sh'),
                     '#!/bin/sh\n# bundled installer marker\nexit 0\n');
-    writeExecutable(path.join(copy, 'optimize-second-account.sh'),
-                    '#!/bin/sh\n# bundled lite desktop marker\nexit 0\n');
-    writeExecutable(path.join(copy, 'Sources', 'rmacdp-logout'),
-                    '#!/bin/sh\n# bundled helper marker\nexit 0\n');
     fs.mkdirSync(path.join(copy, 'Vendor', 'noVNC-ARD'), { recursive: true });
     fs.writeFileSync(path.join(copy, 'Vendor', 'noVNC-ARD', 'README.md'), 'scratch vendor\n');
 
@@ -158,7 +156,7 @@ after(() => {
     }
 });
 
-test('the viewer bundles the logout setup and leaves the independent agent alone', () => {
+test('the viewer bundles the agent setup and leaves the independent agent alone', () => {
     resetLogs();
     createAgent();
     const originalHash = sha256(agentExecutable());
@@ -167,7 +165,7 @@ test('the viewer bundles the logout setup and leaves the independent agent alone
     const result = run('build-experimental.sh');
     assert.equal(result.status, 0, result.stderr);
 
-    const built = path.join(copy, 'dist', 'RmacDP.app');
+    const built = path.join(copy, 'dist', 'macRDP.app');
     for (const icon of ['RmacDPDark.icns', 'RmacDPLight.icns']) {
         assert.equal(sha256(path.join(built, 'Contents', 'Resources', icon)),
                      sha256(path.join(repository, 'Sources', 'Icons', icon)));
@@ -179,22 +177,15 @@ test('the viewer bundles the logout setup and leaves the independent agent alone
     assert.ok(!readLog(swiftcLog).includes('LogoutAgent/main.swift'),
               'a viewer rebuild must not recompile the independent logout agent');
 
-    const setup = path.join(built, 'Contents', 'Resources', 'LogoutSetup');
-    assert.equal(fs.readFileSync(path.join(setup, 'install-logout-helper.sh'), 'utf8'),
-                 fs.readFileSync(path.join(copy, 'install-logout-helper.sh'), 'utf8'));
-    assert.equal(fs.readFileSync(path.join(setup, 'Sources', 'rmacdp-logout'), 'utf8'),
-                 fs.readFileSync(path.join(copy, 'Sources', 'rmacdp-logout'), 'utf8'));
-    assert.ok(fs.statSync(path.join(setup, 'install-logout-helper.sh')).mode & 0o111);
-    assert.ok(fs.statSync(path.join(setup, 'Sources', 'rmacdp-logout')).mode & 0o111);
+    const repair = path.join(built, 'Contents', 'Helpers', 'rmacdp-window-repair');
+    assert.ok(fs.statSync(repair).mode & 0o111, 'the window repair tool is bundled');
+    assert.match(readLog(codesignLog), /--identifier local\.rmacdp\.window-repair/);
 
-    const liteScript = path.join(built, 'Contents', 'Resources', 'LiteDesktop', 'optimize-second-account.sh');
-    assert.equal(fs.readFileSync(liteScript, 'utf8'),
-                 fs.readFileSync(path.join(copy, 'optimize-second-account.sh'), 'utf8'));
-    assert.ok(fs.statSync(liteScript).mode & 0o111);
+    const setup = path.join(built, 'Contents', 'Resources', 'AgentSetup');
+    assert.equal(fs.readFileSync(path.join(setup, 'install-agent.sh'), 'utf8'),
+                 fs.readFileSync(path.join(copy, 'install-agent.sh'), 'utf8'));
+    assert.ok(fs.statSync(path.join(setup, 'install-agent.sh')).mode & 0o111);
 
-    const installerSource = fs.readFileSync(path.join(repository, 'install-logout-helper.sh'), 'utf8');
-    assert.ok(installerSource.includes('helper_source=$repo_dir/Sources/rmacdp-logout'),
-              'the bundled layout must match the installer source resolution');
 
     assert.match(readLog(codesignLog), /--sign - /, 'unconfigured builds stay ad-hoc');
 });
@@ -207,7 +198,7 @@ test('a missing agent is built once and bundled', () => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(readLog(swiftcLog), /LogoutAgent\/main\.swift/);
     assert.ok(fs.existsSync(agentExecutable()));
-    assert.ok(fs.existsSync(agentExecutable(path.join(copy, 'dist', 'RmacDP.app', 'Contents', 'Helpers'))));
+    assert.ok(fs.existsSync(agentExecutable(path.join(copy, 'dist', 'macRDP.app', 'Contents', 'Helpers'))));
 });
 
 test('a stale agent stops the viewer build instead of being rebuilt', () => {
@@ -257,7 +248,7 @@ test('a saved identity is used when the environment is silent', () => {
 
 test('an invalid identity stops the build before the app is replaced', () => {
     resetLogs();
-    const built = path.join(copy, 'dist', 'RmacDP.app');
+    const built = path.join(copy, 'dist', 'macRDP.app');
     const marker = path.join(built, 'Contents', 'Resources', 'marker.txt');
     fs.mkdirSync(path.dirname(marker), { recursive: true });
     fs.writeFileSync(marker, 'previous build\n');

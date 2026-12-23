@@ -6,12 +6,11 @@ import OSLog
 #if RMACDP_EXPERIMENTAL
 // BEGIN experimental-display-request
 /// Pure validation and launch-query construction for the experimental virtual
-/// displays. It depends on Foundation only, so the offline Swift test can
+/// display. It depends on Foundation only, so the offline Swift test can
 /// compile this marked block on its own.
 enum ExperimentalDisplayRequest {
     /// The exact display requests the experimental path accepts. An entry is
-    /// "WIDTHxHEIGHT@N", where N is the 1-based display number; only 1x scale
-    /// is supported.
+    /// "WIDTHxHEIGHT@1"; only 1x scale is supported.
     static let supportedSizes: Set<String> = [
         "1280x720@1", "1366x768@1", "1600x900@1", "1920x1080@1",
     ]
@@ -23,17 +22,16 @@ enum ExperimentalDisplayRequest {
         var errorDescription: String? {
             switch self {
             case .unsupported(let requested):
-                return "The virtual display request “\(requested.joined(separator: ", "))” is not supported. Choose Automatic, or one or two of 1280x720, 1366x768, 1600x900 or 1920x1080."
+                return "The virtual display request “\(requested.joined(separator: ", "))” is not supported. Choose Automatic, or one of 1280x720, 1366x768, 1600x900 or 1920x1080."
             }
         }
     }
 
     /// Validates what main.swift built. Empty means automatic sizing; anything
-    /// else must be one or two supported entries. An unsupported entry rejects
-    /// the whole request instead of applying half of it.
+    /// else must be one supported entry.
     static func validate(_ requested: [String]) throws -> [String]? {
         guard !requested.isEmpty else { return nil }
-        guard requested.count <= 2,
+        guard requested.count == 1,
               requested.allSatisfy({ supportedSizes.contains($0) }) else {
             throw ValidationError.unsupported(requested)
         }
@@ -41,24 +39,15 @@ enum ExperimentalDisplayRequest {
     }
 
     /// Appends the display query to the standard viewer query. An automatic
-    /// request leaves it untouched; a second display also marks the page as
-    /// dual so it installs the display-report handler.
+    /// request leaves it untouched.
     static func queryItems(base: [URLQueryItem], request: [String]?) -> [URLQueryItem] {
         var items = base
         guard let request, let first = request.first else { return items }
         items.append(URLQueryItem(name: "ardResolution", value: first))
-        if request.count == 2 {
-            items.append(URLQueryItem(name: "ardSecondDisplay", value: request[1]))
-            items.append(URLQueryItem(name: "rmacdpDual", value: "1"))
-        }
         return items
     }
 
-    static func isDual(_ request: [String]?) -> Bool {
-        request?.count == 2
-    }
-
-    /// The pixel size of a single fixed request, or nil for automatic or dual.
+    /// The pixel size of a single fixed request, or nil for automatic.
     /// Used to decide whether the fixed-resolution guards apply.
     static func singleFixedSize(_ request: [String]?) -> (width: Int, height: Int)? {
         guard let request, request.count == 1 else { return nil }
@@ -87,8 +76,7 @@ enum LaunchQualityDefault {
     static let reduced = "thousands"
 
     /// The initial ardQuality value for a validated display request. An empty
-    /// request is automatic sizing, and two entries are a dual request; both
-    /// keep the standard default.
+    /// request is automatic sizing and keeps the standard default.
     static func quality(for request: [String]?) -> String {
         guard let size = ExperimentalDisplayRequest.singleFixedSize(request),
               size.width == 1920, size.height == 1080 else { return standard }
@@ -161,6 +149,40 @@ enum FixedResolutionLock {
 // END fixed-resolution-lock
 #endif
 
+// BEGIN remote-pointer-report
+/// The pointer position the background agent publishes from inside the account.
+struct RemotePointerReport: Equatable {
+    let x, y, width, height: Int
+
+    static let directory = "/Library/Application Support/RmacDP/acks"
+
+    /// Accepts only four plain numbers that fit together.
+    static func parse(_ text: String) -> Self? {
+        let values = text.split(whereSeparator: { $0 == " " || $0 == "\n" }).map { Int($0) }
+        guard values.count == 4, let x = values[0], let y = values[1],
+              let width = values[2], let height = values[3],
+              (1...16384).contains(width), (1...16384).contains(height),
+              (0..<width).contains(x), (0..<height).contains(y) else { return nil }
+        return Self(x: x, y: y, width: width, height: height)
+    }
+
+    /// Any account can write in this directory, so the file must be a regular
+    /// one owned by the viewed account. The agent refreshes it every 2 seconds.
+    static func read(uid: uid_t, directory: String = directory, now: Date = Date()) -> Self? {
+        let descriptor = open("\(directory)/pointer-\(uid)", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == uid,
+              abs(now.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec)) < 6 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: 64)
+        let count = pread(descriptor, &bytes, bytes.count, 0)
+        guard count == bytes.count else { return nil }
+        return parse(String(decoding: bytes, as: UTF8.self))
+    }
+}
+// END remote-pointer-report
+
 #if RMACDP_EXPERIMENTAL
 // BEGIN pause-video-titlebar
 /// Geometry and state rules for the Pause Video titlebar accessory.
@@ -184,6 +206,12 @@ enum PauseVideoTitlebar {
     static func containerWidth(buttonWidths: [CGFloat]) -> CGFloat {
         let widest = buttonWidths.max() ?? 0
         return max(minimumWidth, ceil(widest + leadingInset + trailingInset))
+    }
+
+    /// For buttons with a fixed set of titles. Four wide containers would
+    /// push the buttons over the window title at smaller sizes.
+    static func compactWidth(buttonWidths: [CGFloat]) -> CGFloat {
+        ceil((buttonWidths.max() ?? 0) + leadingInset + trailingInset)
     }
 
     /// Applies the shared button geometry to its container. The button keeps
@@ -215,14 +243,12 @@ enum PauseVideoTitlebar {
         return requested ? .paused : .resumed
     }
 
-    /// Whether every proof this session needs is in: a first frame, the
-    /// second display in dual mode, and the requested size in fixed mode.
+    /// Whether every proof this session needs is in: a first frame,
+    /// and the requested size in fixed mode.
     /// Pause stays unavailable until then, so it can never suspend a
     /// verification deadline indefinitely.
-    static func proofsComplete(frameSeen: Bool, dualMode: Bool, dualVerified: Bool,
-                               fixedMode: Bool, fixedVerified: Bool) -> Bool {
+    static func proofsComplete(frameSeen: Bool, fixedMode: Bool, fixedVerified: Bool) -> Bool {
         guard frameSeen else { return false }
-        if dualMode && !dualVerified { return false }
         if fixedMode && !fixedVerified { return false }
         return true
     }
@@ -232,12 +258,10 @@ enum PauseVideoTitlebar {
     /// connection dropped is reset before this runs, so it never offers a
     /// resume into nothing.
     static func buttonEnabled(stopped: Bool, connectionUp: Bool, paused: Bool,
-                              frameSeen: Bool, dualMode: Bool, dualVerified: Bool,
-                              fixedMode: Bool, fixedVerified: Bool) -> Bool {
+                              frameSeen: Bool, fixedMode: Bool, fixedVerified: Bool) -> Bool {
         guard !stopped, connectionUp else { return false }
         if paused { return true }
-        return proofsComplete(frameSeen: frameSeen, dualMode: dualMode,
-                              dualVerified: dualVerified, fixedMode: fixedMode,
+        return proofsComplete(frameSeen: frameSeen, fixedMode: fixedMode,
                               fixedVerified: fixedVerified)
     }
 }
@@ -319,7 +343,7 @@ enum WebKitSuspensionMitigation {
 
 #if RMACDP_EXPERIMENTAL
 /// Routes the fixed-resolution observer's messages back to its viewer.
-/// Kept as a separate handler so the existing framebuffer/dual message path
+/// Kept as a separate handler so the existing framebuffer message path
 /// (and its offline deadline tests) is untouched.
 private final class FixedResolutionReporter: NSObject, WKScriptMessageHandler {
     weak var owner: DesktopViewer?
@@ -395,7 +419,7 @@ final class SessionProgressView: NSView {
         dirtyRect.fill()
     }
     @objc private func performAction() { action?() }
-    func show(in parent: NSView, title: String, message: String, signingOut: Bool = false,
+    func show(in parent: NSView, title: String, message: String,
               buttonTitle: String? = nil, action: (() -> Void)? = nil) {
         if superview !== parent {
             frame = parent.bounds
@@ -403,7 +427,7 @@ final class SessionProgressView: NSView {
             parent.addSubview(self)
         }
         parent.window?.makeFirstResponder(nil)
-        symbol.image = NSImage(systemSymbolName: signingOut ? "rectangle.portrait.and.arrow.right" : "desktopcomputer",
+        symbol.image = NSImage(systemSymbolName: "desktopcomputer",
                                accessibilityDescription: nil)
         heading.stringValue = title
         detail.stringValue = message
@@ -452,7 +476,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         var errorDescription: String? {
             switch self {
             case .missingRuntime: return "The embedded viewer requires Node.js."
-            case .missingResources: return "The embedded viewer files are missing. Rebuild RmacDP."
+            case .missingResources: return "The embedded viewer files are missing. Rebuild macRDP."
             case .failed: return "The embedded viewer could not start."
             case .relayTimeout: return "The local viewer relay didn’t start within 5 seconds. Try connecting again."
             case .relayStopped: return "The local viewer relay stopped before the desktop opened."
@@ -492,17 +516,9 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     /// credentials or server-verification prompt is excluded: those wait for
     /// the user, not for the server.
     private static let connectingTimeout: TimeInterval = 20
-    /// Longest wait for a requested logout chord to be forwarded. The request
-    /// fails closed when it expires; it is never retried.
-    private static let logoutForwardTimeout: TimeInterval = 2
     private static let maxResponseBytes = 32
     private static let maxDiagnostics = 8
 #if RMACDP_EXPERIMENTAL
-    private static let dualMessageName = "dualDisplays"
-    /// Longest wait, after the remote desktop connects, for both a real first
-    /// frame and the second display. It is independent of the first-frame
-    /// deadline: a frame alone never cancels it.
-    private static let dualDisplayTimeout: TimeInterval = 20
     private static let fixedMessageName = "fixedResolution"
     /// Longest wait for a fresh frame at the requested single fixed size.
     /// Exceeding it is an explicit failure, never a silent fallback.
@@ -531,12 +547,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
                 throw StartupError.missingResources
             }
             process.executableURL = URL(fileURLWithPath: node)
-            process.arguments = [
-                "--max-old-space-size=48",
-                "--max-semi-space-size=2",
-                script.path,
-                String(port),
-            ] + (gated ? ["--prepare"] : [])
+            process.arguments = [script.path, String(port)] + (gated ? ["--prepare"] : [])
             var env = ProcessInfo.processInfo.environment
             env["RMACDP_RELAY_TOKEN"] = token
             process.environment = env
@@ -557,7 +568,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     private var errorOutput: Pipe { relay.errorOutput }
     private let logger = Logger(subsystem: "local.rmacdp.app", category: "viewer")
     private let window: NSWindow
-    private var webView: WKWebView!
+    private let webView: WKWebView
     private var expectedURL: URL?
     /// Account this viewer connects to. Set before start(relayPort:).
     var targetAccount: String = ""
@@ -605,13 +616,21 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     private var connectionUp = false {
         didSet {
             if connectionUp { timing?.mark(.connected) }
-            // A dropped connection can never deliver the logout chord: settle
-            // any pending request now instead of waiting for its deadline.
-            if !connectionUp { finishLogout(false) }
 #if RMACDP_EXPERIMENTAL
+            if connectionUp { applyInputLock() }
+            if connectionUp { startPointerFeed() } else { stopPointerFeed() }
             // A dropped (or re-established) connection invalidates any pause
             // claim: the page starts each connection unpaused.
             if !connectionUp { resetManualVideoPause() } else { updatePauseVideoButton() }
+            // Nobody would see the page's own message in a hidden window.
+            if !connectionUp, oldValue, isHidden {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isHidden, !self.connectionUp, !self.stopped else { return }
+                    NSApp.requestUserAttention(.informationalRequest)
+                    self.abort("hidden-connection-lost",
+                               message: "The connection to \(self.targetAccount) was lost in the background. Its apps are still open. Click Connect to go back to them.")
+                }
+            }
 #endif
         }
     }
@@ -639,16 +658,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     private var stderrBytes = 0
     private var diagnostics: [String] = []
 #if RMACDP_EXPERIMENTAL
-    private var dualMode = false
-    private var dualHandlerInstalled = false
-    private var dualVerified = false {
-        didSet { if dualVerified != oldValue { updatePauseVideoButton() } }
-    }
-    private var dualDeadline: DispatchWorkItem?
-    private var dualRecheck: DispatchWorkItem?
-    /// Bumped on every arm/cancel so a timer that already fired can never
-    /// clear or judge a newer deadline.
-    private var dualDeadlineGeneration = 0
     private var remotePixelSize: (width: Int, height: Int)?
     private var fixedMode = false
     private var fixedExpectedSize: (width: Int, height: Int)?
@@ -668,24 +677,15 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
 #endif
     var onClose: (() -> Void)?
     /// Main's close policy. When set, `windowShouldClose` hands the decision to
-    /// it and returns false; main requests any logout and then stops the
-    /// viewer. The handler is cleared before it runs so the closure cannot
-    /// keep the viewer alive or be invoked twice.
+    /// it and returns false, and main hides or stops the viewer.
     var onRequestClose: (() -> Void)?
     /// Called on the main thread at most once when an already-started viewer
     /// fails. The string is safe to show to the user.
     var onFailure: ((String) -> Void)?
-    /// True once a logout chord has been requested. A second request is
-    /// answered with false instead of sending the chord twice.
-    private var logoutRequested = false
-    /// The pending request's completion. Delivery, refusal, disconnect,
-    /// timeout, and teardown all take it and call it exactly once.
-    private var logoutCompletion: ((Bool) -> Void)?
-    private var logoutDeadline: DispatchWorkItem?
 #if RMACDP_EXPERIMENTAL
     /// Experimental display requests, set by main before `start`. Empty keeps
-    /// automatic sizing; one entry asks for that display; two entries ask for
-    /// a second display. Each entry must be one of the supported sizes.
+    /// automatic sizing; one entry asks for that display and must be one of the
+    /// supported sizes.
     var experimentalResolutions: [String] = []
     /// The request validated once in `start`. nil means automatic sizing.
     private var experimentalRequest: [String]?
@@ -693,20 +693,19 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     /// while the viewer window is occluded or unfocused.
     private var latencyActivity: NSObjectProtocol?
     private var manualVideoPaused = false
-    private var webViewHibernated = false
-    private var hibernateOverlay: NSView?
-    private let initialUsername: String
-    private var savedPassword: String?
-    private var relayHTTPPort: UInt16?
-    private let relaySession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 4
-        return URLSession(configuration: cfg)
-    }()
+    /// True while the viewer is closed but still connected in the background.
+    private(set) var isHidden = false
+    private var coveredCheck: DispatchWorkItem?
+    private var pictureCovered = false
     private var pauseVideoButton: NSButton?
     private var pasteClipboardButton: NSButton?
+    private var viewOnlyButton: NSButton?
+    private var pointerFeed: Timer?
+    /// Blocks this viewer's mouse and keyboard so a click can't interrupt a
+    /// macro running in the other account. Remembered across sessions.
+    private var inputLocked = UserDefaults.standard.bool(forKey: "viewOnlyInput")
 
-    private var disconnectTitlebarButton: NSButton?
+    private var closeTitlebarButton: NSButton?
     private var lastSyncedPasteboardCount = -1
     var preferThousands = false
     var autoSyncClipboard = false
@@ -718,9 +717,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
 
     init(username: String, password: String? = nil, relay: Relay? = nil) {
         self.relay = relay ?? Relay()
-#if RMACDP_EXPERIMENTAL
-        self.initialUsername = username
-#endif
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         if let json = try? JSONEncoder().encode(username),
@@ -781,10 +777,12 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
                       }
                     }
                   };
+                  let retries = [];
                   const obs = new MutationObserver(() => {
                     enableControl();
-                    setTimeout(enableControl, 150);
-                    setTimeout(enableControl, 500);
+                    // Later changes need no retry once control is on.
+                    retries.forEach(clearTimeout);
+                    retries = enabledForConnection ? [] : [150, 500].map(ms => setTimeout(enableControl, ms));
                   });
                   obs.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['class', 'disabled'] });
                   enableControl();
@@ -815,7 +813,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
             reason: "Keep remote desktop input responsive while occluded"
         )
 #endif
-        window.title = "RmacDP — \(username)"
+        window.title = "macRDP — \(username)"
         window.isReleasedWhenClosed = false
 #if RMACDP_EXPERIMENTAL
         let container = NSView(frame: window.contentRect(forFrameRect: window.frame))
@@ -845,12 +843,8 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         webView.navigationDelegate = self
         // WKWebView takes its own configuration at init, so everything added
         // after the web view exists must go through webView.configuration.
-        installFirstFrameObserver(on: webView.configuration.userContentController)
-    }
-
-    private func installFirstFrameObserver(on controller: WKUserContentController) {
-        controller.add(self, name: Self.messageName)
-        controller.addUserScript(WKUserScript(source: """
+        webView.configuration.userContentController.add(self, name: Self.messageName)
+        webView.configuration.userContentController.addUserScript(WKUserScript(source: """
             // BEGIN first-frame-observer
             (() => {
                 let connected = false;
@@ -1000,9 +994,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
 
 #if RMACDP_EXPERIMENTAL
     func installCredentials(username: String, password: String?) {
-        savedPassword = password
         // Auto-submit credentials once when a password was entered in the launcher.
-        guard let webView else { return }
         if let password, !password.isEmpty,
            let userJson = try? JSONEncoder().encode(username),
            let userLit = String(data: userJson, encoding: .utf8),
@@ -1180,7 +1172,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         // restored the previous mode afterwards. The viewer scales whatever the
         // host is already running instead of resizing it.
 #if RMACDP_EXPERIMENTAL
-        relayHTTPPort = port
         queryItems = ExperimentalDisplayRequest.queryItems(base: queryItems,
                                                            request: experimentalRequest)
         // A single fixed 1920x1080 Standard login starts at thousands (16-bit
@@ -1189,16 +1180,17 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         queryItems = LaunchQualityDefault.queryItems(base: queryItems,
                                                      request: experimentalRequest,
                                                      preferThousands: preferThousands)
+        // Start locked instead of leaving a gap before the first page call.
+        if inputLocked { queryItems.append(URLQueryItem(name: "inputLocked", value: "true")) }
 #endif
         address.queryItems = queryItems
         guard let url = address.url else { return false }
 #if RMACDP_EXPERIMENTAL
-        configureDualMode(ExperimentalDisplayRequest.isDual(experimentalRequest))
         configureFixedMode(ExperimentalDisplayRequest.singleFixedSize(experimentalRequest))
         // Last-moment recheck, immediately before the page loads. The probe
         // and relay startup can take seconds; if the console owner or the
         // target's login changed, refuse instead of loading.
-        if fixedMode {
+        if experimentalRequest != nil {
             guard let fixedResolutionProblem else { return false }
             // A valid port ends the relay handshake. Session evidence can take
             // longer than that handshake, particularly after launchctl exit 125.
@@ -1326,14 +1318,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         connectionPhase = phase
         waitingForUser = dialog
         connectionEpoch += 1
-#if RMACDP_EXPERIMENTAL
-        // Only a live connection can verify a second display. Leaving the
-        // connected phase clears earlier evidence so a stale report cannot
-        // verify the next session.
-        if phase != .connected {
-            resetDualVerification()
-        }
-#endif
         if phase == .connecting && !dialog {
             armConnectingDeadline()
         } else {
@@ -1360,122 +1344,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     }
 
 #if RMACDP_EXPERIMENTAL
-    /// Installs the dual-display report handler. The page posts
-    /// `{valid, count}` from the main frame; the handler is removed at stop.
-    private func configureDualMode(_ enabled: Bool) {
-        dualMode = enabled
-        guard enabled, !dualHandlerInstalled else { return }
-        webView.configuration.userContentController.add(self, name: Self.dualMessageName)
-        dualHandlerInstalled = true
-    }
-
-    /// Consumes one `{valid, count}` report. A report that arrives before the
-    /// connected message is kept for that connection; a disconnect clears it,
-    /// so evidence from an earlier session can never verify a later one.
-    private func handleDualDisplays(_ body: Any) {
-        guard dualMode, let body = body as? [String: Any] else { return }
-        let valid = (body["valid"] as? NSNumber)?.boolValue
-            ?? (body["valid"] as? Bool) ?? false
-        let count = (body["count"] as? NSNumber)?.intValue
-            ?? (body["count"] as? Int) ?? 0
-        // Positive proof only: the page's list must be authoritative and hold
-        // exactly the two displays the request asked for. A valid report with
-        // one display (or more than two) is not the requested layout.
-        dualVerified = valid && count == 2
-        dualCheckpoint()
-    }
-
-    /// Re-evaluates the dual state after a report, a frame, or a connection
-    /// change. Success needs both proofs; anything less keeps the independent
-    /// deadline armed, and a loss after success arms a fresh one.
-    private func dualCheckpoint() {
-        guard dualMode, connectionUp else { return }
-        if dualVerified && frameSeen {
-            cancelDualDeadline()
-            logger.notice("Dual display verified")
-        } else if dualDeadline == nil {
-            armDualDeadline()
-        }
-        refreshDualSubtitle()
-    }
-
-    /// The dual deadline starts when the connection comes up and is never
-    /// cancelled by a frame, unlike the first-frame deadline.
-    private func armDualDeadline() {
-        guard dualMode, connectionUp else { return }
-        cancelDualDeadline()
-        dualDeadlineGeneration += 1
-        let generation = dualDeadlineGeneration
-        let epoch = connectionEpoch
-        let deadline = DispatchWorkItem { [weak self] in
-            guard let self, !self.stopped,
-                  self.dualDeadlineGeneration == generation else { return }
-            self.dualDeadline = nil
-            guard self.connectionUp else { return }
-            guard self.connectionEpoch == epoch else {
-                // A newer phase superseded this timer; judge the new one.
-                self.dualCheckpoint()
-                return
-            }
-            guard self.dualVerified && self.frameSeen else {
-                // A report or frame may already be queued on the main queue
-                // behind this timer; recheck briefly before failing.
-                let recheck = DispatchWorkItem { [weak self] in
-                    guard let self, !self.stopped,
-                          self.dualDeadlineGeneration == generation,
-                          self.connectionUp, self.connectionEpoch == epoch else { return }
-                    guard self.dualVerified && self.frameSeen else {
-                        self.abort("dual-display-timeout", message: self.dualTimeoutMessage)
-                        return
-                    }
-                    self.refreshDualSubtitle()
-                }
-                self.dualRecheck = recheck
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.firstFrameRecheckDelay,
-                                              execute: recheck)
-                return
-            }
-            self.refreshDualSubtitle()
-        }
-        dualDeadline = deadline
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.dualDisplayTimeout, execute: deadline)
-    }
-
-    private func cancelDualDeadline() {
-        dualDeadlineGeneration += 1
-        dualDeadline?.cancel()
-        dualDeadline = nil
-        dualRecheck?.cancel()
-        dualRecheck = nil
-    }
-
-    private func resetDualVerification() {
-        guard dualMode else { return }
-        dualVerified = false
-        cancelDualDeadline()
-        refreshDualSubtitle()
-    }
-
-    private var dualTimeoutMessage: String {
-        if !frameSeen && !dualVerified {
-            return "The remote desktop connected but no picture arrived and the second display did not appear. Disconnect and reconnect."
-        }
-        if !frameSeen {
-            return "The remote desktop connected but no picture arrived. Disconnect and reconnect."
-        }
-        return "The second display was not detected. Disconnect and reconnect, or choose a single display."
-    }
-
-    private func refreshDualSubtitle() {
-        guard dualMode, let size = remotePixelSize else { return }
-        window.subtitle = dualSubtitle(for: "\(size.width) × \(size.height)")
-    }
-
-    private func dualSubtitle(for title: String) -> String {
-        guard dualMode, dualVerified, frameSeen else { return "Remote display \(title)" }
-        return "Remote display \(title) · second display verified"
-    }
-
     /// Installs the fixed-size report handler for a single explicit request.
     /// The observer posts the same payload it sends for the first frame, so a
     /// report can never outlive the connection it describes.
@@ -1567,12 +1435,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, !stopped else { return }
-#if RMACDP_EXPERIMENTAL
-        if message.name == Self.dualMessageName {
-            handleDualDisplays(message.body)
-            return
-        }
-#endif
         guard message.name == Self.messageName,
               let body = message.body as? [String: Any] else { return }
         let connected = (body["connected"] as? NSNumber)?.boolValue
@@ -1590,9 +1452,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
             connectionUp = false
             frameSeen = false
             cancelFirstFrameDeadline()
-#if RMACDP_EXPERIMENTAL
-            resetDualVerification()
-#endif
             return
         }
         // A zero dimension is a layout placeholder, so it can never prove
@@ -1607,36 +1466,71 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
             } else {
                 armFirstFrameDeadline()
             }
-#if RMACDP_EXPERIMENTAL
-            dualCheckpoint()
-#endif
         } else if drewFrame && !frameSeen {
             frameSeen = true
             cancelFirstFrameDeadline()
-#if RMACDP_EXPERIMENTAL
-            dualCheckpoint()
-#endif
         }
         guard hasSize else { return }
 #if RMACDP_EXPERIMENTAL
         remotePixelSize = (width, height)
 #endif
         let title = "\(width) × \(height)"
-#if RMACDP_EXPERIMENTAL
-        window.subtitle = dualSubtitle(for: title)
-#else
         window.subtitle = "Remote display \(title)"
-#endif
         logger.notice("Remote framebuffer \(title, privacy: .public)")
     }
 
     func activate() {
+#if RMACDP_EXPERIMENTAL
+        isHidden = false
+#endif
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
 #if RMACDP_EXPERIMENTAL
+    /// Hides the window and keeps the session. The page stops asking for
+    /// pictures while it's hidden, and forwarded input still works. Returns
+    /// false when there is no working session to keep.
+    func hide() -> Bool {
+        guard !stopped, connectionUp, PauseVideoTitlebar.proofsComplete(
+            frameSeen: frameSeen, fixedMode: fixedMode, fixedVerified: fixedVerified) else { return false }
+        isHidden = true
+        window.orderOut(nil)
+        onFocusChanged?(false)
+        return true
+    }
+
+    /// Stops the picture while other windows cover this one completely, such as
+    /// a full-screen game. WebKit's own check is off, so forwarded input stays
+    /// fast. The short wait keeps window switching from restarting the picture.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        coveredCheck?.cancel()
+        if window.occlusionState.contains(.visible) {
+            setPictureCovered(false)
+            return
+        }
+        let check = DispatchWorkItem { [weak self] in
+            guard let self, !self.window.occlusionState.contains(.visible) else { return }
+            self.setPictureCovered(true)
+        }
+        coveredCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: check)
+    }
+
+    private func setPictureCovered(_ covered: Bool) {
+        guard !stopped, covered != pictureCovered else { return }
+        // Never pause before the first picture and the display size are proven.
+        if covered {
+            guard connectionUp, PauseVideoTitlebar.proofsComplete(
+                frameSeen: frameSeen, fixedMode: fixedMode, fixedVerified: fixedVerified) else { return }
+        }
+        pictureCovered = covered
+        webView.evaluateJavaScript(
+            "window.__rmacdpSetCovered && window.__rmacdpSetCovered(\(covered));",
+            completionHandler: nil)
+    }
+
     private func installPauseVideoAccessory() {
         let button = NSButton(title: PauseVideoTitlebar.pauseTitle,
                               target: self,
@@ -1681,7 +1575,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         pasteBtn.setAccessibilityIdentifier("rmacdp.pasteClipboard")
         let pasteContainer = NSView(frame: NSRect(
             x: 0, y: 0,
-            width: PauseVideoTitlebar.containerWidth(buttonWidths: [pasteBtn.intrinsicContentSize.width]),
+            width: PauseVideoTitlebar.compactWidth(buttonWidths: [pasteBtn.intrinsicContentSize.width]),
             height: PauseVideoTitlebar.height))
         PauseVideoTitlebar.install(button: pasteBtn, in: pasteContainer)
         let pasteAccessory = NSTitlebarAccessoryViewController()
@@ -1690,36 +1584,107 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         window.addTitlebarAccessoryViewController(pasteAccessory)
         pasteClipboardButton = pasteBtn
 
-        let disconnectBtn = NSButton(title: "Disconnect", target: self, action: #selector(disconnectFromTitlebar))
-        disconnectBtn.bezelStyle = .texturedRounded
-        disconnectBtn.controlSize = .small
-        disconnectBtn.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        disconnectBtn.image = NSImage(systemSymbolName: "power", accessibilityDescription: "Disconnect")
-        disconnectBtn.imagePosition = .imageLeading
-        disconnectBtn.contentTintColor = .systemRed
-        disconnectBtn.toolTip = "Disconnect this viewer and log the remote account out."
-        disconnectBtn.setAccessibilityIdentifier("rmacdp.disconnectViewer")
-        let disconnectContainer = NSView(frame: NSRect(
+        let lockBtn = NSButton(title: "", target: self, action: #selector(toggleInputLock))
+        lockBtn.bezelStyle = .texturedRounded
+        lockBtn.controlSize = .small
+        lockBtn.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        lockBtn.imagePosition = .imageLeading
+        lockBtn.toolTip = "View Only ignores your clicks, scrolling and typing in this window. The macro keeps running."
+        lockBtn.setAccessibilityIdentifier("rmacdp.viewOnly")
+        let lockWidths = [false, true].map { locked -> CGFloat in
+            applyInputLockButtonContent(lockBtn, locked: locked)
+            return lockBtn.intrinsicContentSize.width
+        }
+        applyInputLockButtonContent(lockBtn, locked: inputLocked)
+        let lockContainer = NSView(frame: NSRect(
             x: 0, y: 0,
-            width: PauseVideoTitlebar.containerWidth(buttonWidths: [disconnectBtn.intrinsicContentSize.width]),
+            width: PauseVideoTitlebar.compactWidth(buttonWidths: lockWidths),
             height: PauseVideoTitlebar.height))
-        PauseVideoTitlebar.install(button: disconnectBtn, in: disconnectContainer)
-        let disconnectAccessory = NSTitlebarAccessoryViewController()
-        disconnectAccessory.view = disconnectContainer
-        disconnectAccessory.layoutAttribute = .trailing
-        window.addTitlebarAccessoryViewController(disconnectAccessory)
-        disconnectTitlebarButton = disconnectBtn
+        PauseVideoTitlebar.install(button: lockBtn, in: lockContainer)
+        let lockAccessory = NSTitlebarAccessoryViewController()
+        lockAccessory.view = lockContainer
+        lockAccessory.layoutAttribute = .trailing
+        window.addTitlebarAccessoryViewController(lockAccessory)
+        viewOnlyButton = lockBtn
+
+        let closeBtn = NSButton(title: "Close", target: self, action: #selector(closeFromTitlebar))
+        closeBtn.bezelStyle = .texturedRounded
+        closeBtn.controlSize = .small
+        closeBtn.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        closeBtn.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")
+        closeBtn.imagePosition = .imageLeading
+        closeBtn.toolTip = "Hide this window. The account stays signed in and its apps keep running."
+        closeBtn.setAccessibilityIdentifier("rmacdp.closeViewer")
+        let closeContainer = NSView(frame: NSRect(
+            x: 0, y: 0,
+            width: PauseVideoTitlebar.compactWidth(buttonWidths: [closeBtn.intrinsicContentSize.width]),
+            height: PauseVideoTitlebar.height))
+        PauseVideoTitlebar.install(button: closeBtn, in: closeContainer)
+        let closeAccessory = NSTitlebarAccessoryViewController()
+        closeAccessory.view = closeContainer
+        closeAccessory.layoutAttribute = .trailing
+        window.addTitlebarAccessoryViewController(closeAccessory)
+        closeTitlebarButton = closeBtn
     }
 
 
 
-    @objc private func disconnectFromTitlebar() {
+    private func applyInputLockButtonContent(_ button: NSButton, locked: Bool) {
+        let title = locked ? "Take Control" : "View Only"
+        button.title = title
+        button.image = NSImage(systemSymbolName: locked ? "cursorarrow" : "eye",
+                               accessibilityDescription: title)
+        button.contentTintColor = locked ? .systemOrange : nil
+        button.setAccessibilityLabel(title)
+    }
+
+    @objc private func toggleInputLock() {
+        inputLocked.toggle()
+        UserDefaults.standard.set(inputLocked, forKey: "viewOnlyInput")
+        if let button = viewOnlyButton { applyInputLockButtonContent(button, locked: inputLocked) }
+        applyInputLock()
+        updatePauseVideoButton()
+    }
+
+    /// Gives the page the current lock. Also sent on every connection.
+    private func applyInputLock() {
+        guard !stopped else { return }
+        webView.evaluateJavaScript(
+            "window.__rmacdpSetInputLocked && window.__rmacdpSetInputLocked(\(inputLocked));",
+            completionHandler: nil)
+    }
+
+    /// Draws the pointer where the account's own agent says it is. Without a
+    /// current report, the picture keeps the position the server last sent.
+    private func startPointerFeed() {
+        guard pointerFeed == nil, let uid = getpwnam(targetAccount)?.pointee.pw_uid else { return }
+        var last: RemotePointerReport?
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard let self, !self.stopped, self.frameSeen, !self.manualVideoPaused,
+                  self.window.occlusionState.contains(.visible),
+                  let report = RemotePointerReport.read(uid: uid), report != last else { return }
+            last = report
+            self.webView.evaluateJavaScript(
+                "window.__rmacdpSetRemotePointer && window.__rmacdpSetRemotePointer(\(report.x), \(report.y), \(report.width), \(report.height));",
+                completionHandler: nil)
+        }
+        timer.tolerance = 0.02
+        RunLoop.main.add(timer, forMode: .common)
+        pointerFeed = timer
+    }
+
+    private func stopPointerFeed() {
+        pointerFeed?.invalidate()
+        pointerFeed = nil
+    }
+
+    @objc private func closeFromTitlebar() {
         window.performClose(nil)
     }
 
     var acceptsViewerShortcuts: Bool {
         NSApp.isActive && window.isKeyWindow && connectionUp && !manualVideoPaused && !stopped
-            && frameSeen && !waitingForUser
+            && frameSeen && !waitingForUser && !inputLocked
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -1734,7 +1699,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     }
 
     private func syncLocalClipboardToRemote(force: Bool = false, completion: (() -> Void)? = nil) {
-        guard !stopped, connectionUp, !webViewHibernated, let webView else {
+        guard !stopped, connectionUp else {
             completion?()
             return
         }
@@ -1766,7 +1731,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     }
 
     @objc func pasteClipboardToRemote() {
-        guard !stopped, connectionUp, !manualVideoPaused else { return }
+        guard !stopped, connectionUp, !manualVideoPaused, !inputLocked else { return }
         syncLocalClipboardToRemote(force: true) { [weak self] in
             guard let self, !self.stopped, self.connectionUp else { return }
             // Brief delay so ARD delivers the clipboard packet before Cmd+V.
@@ -1794,12 +1759,11 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         guard let button = pauseVideoButton else { return }
         button.isEnabled = PauseVideoTitlebar.buttonEnabled(
             stopped: stopped, connectionUp: connectionUp, paused: manualVideoPaused,
-            frameSeen: frameSeen, dualMode: dualMode, dualVerified: dualVerified,
-            fixedMode: fixedMode, fixedVerified: fixedVerified)
+            frameSeen: frameSeen, fixedMode: fixedMode, fixedVerified: fixedVerified)
         applyPauseVideoButtonContent(button, paused: manualVideoPaused)
 
-        pasteClipboardButton?.isEnabled = !stopped && connectionUp && !manualVideoPaused
-        disconnectTitlebarButton?.isEnabled = !stopped
+        pasteClipboardButton?.isEnabled = !stopped && connectionUp && !manualVideoPaused && !inputLocked
+        closeTitlebarButton?.isEnabled = !stopped
         if window.isKeyWindow {
             onFocusChanged?(acceptsViewerShortcuts)
         }
@@ -1816,18 +1780,12 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
 
     @objc private func toggleManualVideoPause() {
         guard !stopped, connectionUp else { return }
-        if webViewHibernated {
-            wakeFromHibernation()
-            return
-        }
         // The button is disabled until every proof is in, but the action can
         // still be invoked directly; Pause must never suspend verification.
         if !manualVideoPaused {
             guard PauseVideoTitlebar.proofsComplete(
-                frameSeen: frameSeen, dualMode: dualMode, dualVerified: dualVerified,
-                fixedMode: fixedMode, fixedVerified: fixedVerified) else { return }
+                frameSeen: frameSeen, fixedMode: fixedMode, fixedVerified: fixedVerified) else { return }
         }
-        guard let webView else { return }
         let wantPaused = !manualVideoPaused
         pauseToggleGeneration += 1
         let generation = pauseToggleGeneration
@@ -1845,15 +1803,12 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
                 self.resetManualVideoPause()
             case .paused, .resumed:
                 self.manualVideoPaused = wantPaused
-                self.webView?.evaluateJavaScript(
+                self.webView.evaluateJavaScript(
                     "window.__rmacdpSetLocalViewOnly && window.__rmacdpSetLocalViewOnly(\(flag));",
                     completionHandler: nil
                 )
-                if wantPaused {
-                    self.hibernateWebViewIfPossible(generation: generation)
-                } else {
+                if !wantPaused {
                     if self.connectionUp && !self.frameSeen { self.armFirstFrameDeadline() }
-                    self.dualCheckpoint()
                     if self.fixedMode && self.connectionUp && !self.fixedVerified {
                         self.armFixedDeadline()
                     }
@@ -1927,11 +1882,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     /// this viewer's RFB session. No-ops when stopped or disconnected.
     func forwardForeignInput(_ jsonPayload: String) {
         guard !stopped, connectionUp else { return }
-        if webViewHibernated {
-            postHibernatedForeignInputBatch("[\(jsonPayload)]")
-            return
-        }
-        guard let webView else { return }
         webView.evaluateJavaScript(
             "window.__rmacdpForwardForeignInput && window.__rmacdpForwardForeignInput(\(jsonPayload));",
             completionHandler: nil
@@ -1942,368 +1892,13 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     /// WebKit IPC call to avoid main-thread contention during rapid clicking.
     func forwardForeignInputBatch(_ jsonArrayPayload: String) {
         guard !stopped, connectionUp else { return }
-        if webViewHibernated {
-            postHibernatedForeignInputBatch(jsonArrayPayload)
-            return
-        }
-        guard let webView else { return }
         webView.evaluateJavaScript(
             "window.__rmacdpForwardForeignInputBatch && window.__rmacdpForwardForeignInputBatch(\(jsonArrayPayload));",
             completionHandler: nil
         )
     }
 
-    private func relayControlRequest(path: String, body: Data) -> URLRequest? {
-        guard let port = relayHTTPPort, let token = relay.token,
-              let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { return nil }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue(token, forHTTPHeaderField: "X-RmacDP-Token")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = body
-        return req
-    }
-
-    private func hibernateWebViewIfPossible(generation: Int) {
-        guard !stopped, connectionUp, manualVideoPaused, !webViewHibernated,
-              let webView, relayHTTPPort != nil, relay.token != nil else { return }
-        webView.evaluateJavaScript(
-            "window.__rmacdpExportHibernateState && window.__rmacdpExportHibernateState();"
-        ) { [weak self] result, _ in
-            guard let self, self.pauseToggleGeneration == generation,
-                  !self.stopped, self.connectionUp, self.manualVideoPaused, !self.webViewHibernated,
-                  let json = result as? String, !json.isEmpty,
-                  let body = json.data(using: .utf8),
-                  let req = self.relayControlRequest(path: "/__rmacdp/hibernate", body: body) else { return }
-            self.relaySession.dataTask(with: req) { [weak self] _, response, error in
-                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                DispatchQueue.main.async {
-                    guard let self, error == nil, status == 200,
-                          self.pauseToggleGeneration == generation,
-                          !self.stopped, self.connectionUp, self.manualVideoPaused,
-                          !self.webViewHibernated else { return }
-                    self.enterWebViewHibernation()
-                }
-            }.resume()
-        }
-    }
-
-    private func enterWebViewHibernation() {
-        webViewHibernated = true
-        if let old = webView {
-            if dualHandlerInstalled {
-                old.configuration.userContentController.removeScriptMessageHandler(forName: Self.dualMessageName)
-                dualHandlerInstalled = false
-            }
-            if fixedHandlerInstalled {
-                old.configuration.userContentController.removeScriptMessageHandler(forName: Self.fixedMessageName)
-                fixedHandlerInstalled = false
-            }
-            old.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageName)
-            old.configuration.userContentController.removeAllUserScripts()
-            old.navigationDelegate = nil
-            old.stopLoading()
-            old.removeFromSuperview()
-            webView = nil
-        }
-        showHibernatePlaceholder()
-        updatePauseVideoButton()
-        logger.notice("WebKit hibernated during Pause Video (low-RAM mode active)")
-    }
-
-    private func showHibernatePlaceholder() {
-        guard let parent = window.contentView else { return }
-        hibernateOverlay?.removeFromSuperview()
-        let overlay = NSView(frame: parent.bounds)
-        overlay.autoresizingMask = [.width, .height]
-        overlay.wantsLayer = true
-        overlay.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1).cgColor
-
-        let title = NSTextField(labelWithString: "Video Paused · Low-RAM Mode")
-        title.font = .systemFont(ofSize: 17, weight: .semibold)
-        title.textColor = .labelColor
-        title.alignment = .center
-
-        let subtitle = NSTextField(wrappingLabelWithString: "WebKit is hibernated to free memory. Background macro input forwarding remains active.")
-        subtitle.font = .systemFont(ofSize: 13)
-        subtitle.textColor = .secondaryLabelColor
-        subtitle.alignment = .center
-        subtitle.maximumNumberOfLines = 2
-
-        let resume = NSButton(title: PauseVideoTitlebar.resumeTitle,
-                              target: self, action: #selector(toggleManualVideoPause))
-        resume.bezelStyle = .rounded
-        resume.controlSize = .large
-
-        let stack = NSStackView(views: [title, subtitle, resume])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        overlay.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
-            subtitle.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
-        ])
-        parent.addSubview(overlay)
-        hibernateOverlay = overlay
-    }
-
-    private func wakeFromHibernation() {
-        guard !stopped, webViewHibernated,
-              let port = relayHTTPPort, let token = relay.token,
-              let wakeReq = relayControlRequest(path: "/__rmacdp/wake", body: Data("{}".utf8)) else { return }
-        pauseToggleGeneration += 1
-        let generation = pauseToggleGeneration
-        pauseVideoButton?.isEnabled = false
-        hibernateOverlay?.removeFromSuperview()
-        hibernateOverlay = nil
-        if let parent = window.contentView {
-            sessionProgress.show(in: parent, title: "Resuming · \(targetAccount)",
-                                 message: "Reconnecting viewer…")
-        }
-        relaySession.dataTask(with: wakeReq) { [weak self] _, _, _ in
-            DispatchQueue.main.async {
-                guard let self, !self.stopped, self.pauseToggleGeneration == generation else { return }
-                self.recreateWebViewAndReconnect(port: port, token: token)
-            }
-        }.resume()
-    }
-
-    private func recreateWebViewAndReconnect(port: UInt16, token: String) {
-        webViewHibernated = false
-        manualVideoPaused = false
-        frameSeen = false
-        connectionPhase = .connecting
-
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        if let json = try? JSONEncoder().encode(initialUsername),
-           let literal = String(data: json, encoding: .utf8) {
-            configuration.userContentController.addUserScript(WKUserScript(
-                source: """
-                    const nameInput = document.getElementById('noVNC_username_input');
-                    if (nameInput && !nameInput.value) nameInput.value = \(literal);
-                    """,
-                injectionTime: .atDocumentEnd,
-                forMainFrameOnly: true
-            ))
-        }
-        Self.disableBackgroundThrottling(on: configuration.preferences)
-        configuration.userContentController.addUserScript(WKUserScript(
-            source: """
-                (() => {
-                  const style = document.createElement('style');
-                  style.textContent = `
-                    #noVNC_control_bar_anchor, #noVNC_control_bar_handle { display: none !important; }
-                    html, body, #noVNC_container { background: #141416 !important; }
-                  `;
-                  document.head.appendChild(style);
-
-                  let enabledForConnection = false;
-                  const enableControl = () => {
-                    const connected = document.documentElement.classList.contains('noVNC_connected');
-                    if (!connected) { enabledForConnection = false; return; }
-                    if (enabledForConnection) return;
-                    const shared = document.getElementById('noVNC_setting_shared');
-                    if (shared && !shared.disabled) {
-                      enabledForConnection = true;
-                      if (!shared.checked) {
-                        shared.checked = true;
-                        shared.dispatchEvent(new Event('change', { bubbles: true }));
-                      }
-                    }
-                  };
-                  const obs = new MutationObserver(() => {
-                    enableControl();
-                    setTimeout(enableControl, 150);
-                    setTimeout(enableControl, 500);
-                  });
-                  obs.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['class', 'disabled'] });
-                  enableControl();
-                })();
-                """,
-            injectionTime: .atDocumentEnd,
-            forMainFrameOnly: true
-        ))
-        let fresh = WKWebView(frame: .zero, configuration: configuration)
-        Self.disableWindowOcclusionDetection(on: fresh)
-        fresh.navigationDelegate = self
-        installFirstFrameObserver(on: fresh.configuration.userContentController)
-        webView = fresh
-        installCredentials(username: initialUsername, password: savedPassword)
-
-        if let parent = window.contentView {
-            fresh.frame = parent.bounds
-            fresh.autoresizingMask = [.width, .height]
-            parent.addSubview(fresh, positioned: .below, relativeTo: sessionProgress)
-        }
-
-        // Reattach to the already-running virtual desktop without ardResolution.
-        var address = URLComponents()
-        address.scheme = "http"
-        address.host = "127.0.0.1"
-        address.port = Int(port)
-        address.path = "/ard.html"
-        var queryItems = [
-            URLQueryItem(name: "relayToken", value: token),
-            URLQueryItem(name: "autoconnect", value: "true"),
-            URLQueryItem(name: "ardSessionType", value: "virtual"),
-            URLQueryItem(name: "ardQuality", value: "adaptive"),
-            URLQueryItem(name: "resize", value: "scale"),
-            URLQueryItem(name: "ardControlMode", value: "0"),
-            URLQueryItem(name: "view_only", value: "true"),
-            URLQueryItem(name: "showArdClipboard", value: "false"),
-            URLQueryItem(name: "showArdScreenLock", value: "false"),
-        ]
-        queryItems = LaunchQualityDefault.queryItems(base: queryItems,
-                                                     request: nil,
-                                                     preferThousands: preferThousands)
-        address.queryItems = queryItems
-        if let url = address.url {
-            expectedURL = url
-            fresh.load(URLRequest(url: url))
-        }
-        updatePauseVideoButton()
-        logger.notice("WebKit recreated to resume video")
-    }
-
-    private func postHibernatedForeignInputBatch(_ jsonArrayPayload: String) {
-        guard let body = jsonArrayPayload.data(using: .utf8),
-              let req = relayControlRequest(path: "/__rmacdp/foreign-input", body: body) else { return }
-        relaySession.dataTask(with: req) { [weak self] _, response, _ in
-            guard let status = (response as? HTTPURLResponse)?.statusCode, status == 410 else { return }
-            DispatchQueue.main.async {
-                guard let self, !self.stopped, self.webViewHibernated else { return }
-                self.abort("hibernated-disconnect", message: "The remote desktop disconnected while paused.")
-            }
-        }.resume()
-    }
-
 #endif
-
-    /// Sends a two-stage RFB logout sequence: first it proves the remote
-    /// session belongs to `targetAccount`, then it forwards one
-    /// Option+Shift+Command+Q chord. A mismatch sends nothing.
-    ///
-    /// Delivery is proven by the page's forwarded count, not by the send being
-    /// queued. `completion` is called exactly once: true only when every event
-    /// was forwarded while still connected; false on refusal, disconnect,
-    /// identity mismatch, timeout, or teardown. The caller keeps the viewer
-    /// alive until it fires.
-    func requestLogoutShortcut(completion: @escaping (Bool) -> Void) {
-        guard !logoutRequested else {
-            completion(false)
-            return
-        }
-        logoutRequested = true
-        guard !stopped, connectionUp, !targetAccount.isEmpty else {
-            completion(false)
-            return
-        }
-        guard let webView else {
-            completion(false)
-            return
-        }
-        logoutCompletion = completion
-        let deadline = DispatchWorkItem { [weak self] in
-            self?.finishLogout(false)
-        }
-        logoutDeadline = deadline
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.logoutForwardTimeout,
-                                      execute: deadline)
-        // Read current UserInfo even when the info panel was never opened.
-        webView.evaluateJavaScript(
-            """
-            window.__rmacdpLogoutUser?.()
-            """
-        ) { [weak self] result, error in
-            guard let self, self.logoutCompletion != nil else { return }
-            guard error == nil, !self.stopped, self.connectionUp else {
-                self.finishLogout(false)
-                return
-            }
-            guard LogoutDelivery.identityMatches(target: self.targetAccount,
-                                                 remoteUser: result as? String) else {
-                self.finishLogout(false)
-                return
-            }
-            self.forwardLogoutShortcut()
-        }
-    }
-
-    /// Forwards the one chord and accepts only the page's real forwarded count.
-    private func forwardLogoutShortcut() {
-        guard let webView else {
-            finishLogout(false)
-            return
-        }
-        webView.evaluateJavaScript(
-            "window.__rmacdpLogoutStillCurrent?.() && window.__rmacdpForwardForeignInputBatch(\(LogoutDelivery.payload));"
-        ) { [weak self] result, error in
-            guard let self, self.logoutCompletion != nil else { return }
-            guard error == nil else {
-                self.finishLogout(false)
-                return
-            }
-            let forwarded = (result as? NSNumber)?.intValue ?? (result as? Int)
-            self.finishLogout(LogoutDelivery.delivered(forwarded: forwarded,
-                                                      connectionUp: self.connectionUp,
-                                                      stopped: self.stopped))
-        }
-    }
-
-    /// Settles the pending request once. The completion is removed before it
-    /// is called, so a completion that stops the viewer cannot re-enter.
-    private func finishLogout(_ delivered: Bool) {
-        logoutDeadline?.cancel()
-        logoutDeadline = nil
-        guard let completion = logoutCompletion else { return }
-        logoutCompletion = nil
-        completion(delivered)
-    }
-
-// BEGIN logout-delivery-core
-/// Pure rules for the one RFB logout chord. The delivery path and the offline
-/// tests share these so the chord and its acceptance rules cannot drift.
-enum LogoutDelivery {
-    /// Option, Shift, Command, Q down, Q up, then the modifiers up: one chord,
-    /// eight events, with no frontmost Command+Q stage and no second send.
-    static let keyEvents: [(keysym: Int, down: Bool)] = [
-        (65513, true), (65505, true), (65515, true),
-        (113, true), (113, false),
-        (65515, false), (65505, false), (65513, false),
-    ]
-
-    static var forwardedCount: Int { keyEvents.count }
-
-    /// The exact JSON array accepted by the page's batch helper.
-    static var payload: String {
-        "[" + keyEvents.map {
-            "{\"kind\":\"key\",\"keysym\":\($0.keysym),\"down\":\($0.down)}"
-        }.joined(separator: ",") + "]"
-    }
-
-    /// The remote UserInfo name must be the account this viewer targets.
-    /// Short names compare case-insensitively; an empty target, an empty or
-    /// placeholder remote name, or any other account never matches.
-    static func identityMatches(target: String, remoteUser: String?) -> Bool {
-        let target = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let remote = (remoteUser ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !target.isEmpty, !remote.isEmpty else { return false }
-        guard remote != "system administrator" else { return false }
-        return remote == target
-    }
-
-    /// Delivery is proven by the forwarded count, not by the send being
-    /// queued: every event must be forwarded, still connected, not stopped.
-    static func delivered(forwarded: Int?, connectionUp: Bool, stopped: Bool) -> Bool {
-        guard !stopped, connectionUp, let forwarded else { return false }
-        return forwarded == forwardedCount
-    }
-}
-// END logout-delivery-core
 
     /// Idempotent teardown. Safe before, during, or after startup, including
     /// when `start` threw before the relay ever ran.
@@ -2311,14 +1906,12 @@ enum LogoutDelivery {
         guard !stopped else { return }
         stopped = true
 #if RMACDP_EXPERIMENTAL
+        stopPointerFeed()
+        coveredCheck?.cancel()
         sessionProgress.hide()
         onFirstPicture = nil
 #endif
-        // The close policy and any pending logout cannot outlive the page:
-        // release the handler and settle the request once, as a failure,
-        // before the web view is torn down.
         onRequestClose = nil
-        finishLogout(false)
         startupDeadline?.cancel()
         startupDeadline = nil
         startupCompletion = nil
@@ -2329,21 +1922,12 @@ enum LogoutDelivery {
             ProcessInfo.processInfo.endActivity(latencyActivity)
             self.latencyActivity = nil
         }
-        cancelDualDeadline()
-        if dualHandlerInstalled {
-            webView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.dualMessageName)
-            dualHandlerInstalled = false
-        }
         cancelFixedDeadline()
         if fixedHandlerInstalled {
-            webView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.fixedMessageName)
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.fixedMessageName)
             fixedHandlerInstalled = false
         }
         fixedReporter = nil
-        webViewHibernated = false
-        hibernateOverlay?.removeFromSuperview()
-        hibernateOverlay = nil
-        relaySession.invalidateAndCancel()
         // The titlebar button must go inert and drop any pause claim with the
         // session; a late page answer is invalidated by the generation bump.
         resetManualVideoPause()
@@ -2356,22 +1940,17 @@ enum LogoutDelivery {
         try? input.fileHandleForWriting.close()
         if process.isRunning { process.terminate() }
         try? errorOutput.fileHandleForWriting.close()
-        if let webView {
-            webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageName)
-            webView.navigationDelegate = nil
-            webView.stopLoading()
-            self.webView = nil
-        }
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageName)
+        webView.navigationDelegate = nil
+        webView.stopLoading()
         window.delegate = nil
         window.orderOut(nil)
     }
 
-    /// Hands close orchestration to main when it has a policy. Returning false
-    /// keeps the window open; main requests any logout and then stops the
-    /// viewer. Without a policy the window closes normally.
+    /// Hands the close to main when it has a policy. Without one the window
+    /// closes normally.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let handler = onRequestClose else { return true }
-        onRequestClose = nil
         handler()
         return false
     }
@@ -2386,23 +1965,19 @@ enum LogoutDelivery {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard webView === self.webView else { return }
         if expectedURL != nil { timing?.mark(.pageReady) }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard webView === self.webView else { return }
         abort("web-content-terminated", message: "The embedded viewer crashed.")
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: Error) {
-        guard webView === self.webView else { return }
         navigationFailed(error)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        guard webView === self.webView else { return }
         navigationFailed(error)
     }
 

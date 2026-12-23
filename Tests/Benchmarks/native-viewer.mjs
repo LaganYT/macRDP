@@ -7,7 +7,7 @@ import {resolve} from 'node:path';
 import {pathToFileURL, fileURLToPath} from 'node:url';
 import {mkdtempSync, writeFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-const resources = resolve(process.argv[2] || 'dist/RmacDP.app', 'Contents/Resources');
+const resources = resolve(process.argv[2] || 'dist/macRDP.app', 'Contents/Resources');
 const {startRelay} = await import(pathToFileURL(resources + '/noVNC-ARD/relay/relay.mjs'));
 const relay = await startRelay({listen:0, host:'127.0.0.1', targetHost:'127.0.0.1',
     targetPort:1, udpPorts:[], web:resources + '/noVNC-ARD', log:()=>{}});

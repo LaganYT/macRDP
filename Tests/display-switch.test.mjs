@@ -42,6 +42,7 @@ const METHODS = [
     'RFB.prototype._handleWheel = function',
     'RFB.prototype._updateConnectionState = function',
     'RFB.prototype._ardUpdateRect = function',
+    'RFB.prototype._ardRequestPicture = function',
     'RFB.prototype._ardApplyDisplayInfo2 = function',
     'RFB.prototype._ardHandleDisplayInfo = function',
 ];
@@ -147,7 +148,7 @@ function makeRfb(h, overrides = {}) {
         _fbWidth: 200,
         _fbHeight: 100,
         _FBU: { rects: 0 },
-        _display: { _remotePixelFrames: 0, onremoteupdate: null },
+        _display: { _remotePixelFrames: 0, onremoteupdate: null, absX: x => x, absY: y => y },
         _keyboard: {
             _allKeysUp() { h.order.push(['allKeysUp']); },
         },

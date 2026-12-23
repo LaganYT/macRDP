@@ -40,7 +40,7 @@ describe('receive queue overflow error', () => {
             '../Vendor/noVNC-ARD/noVNC/core/websock.js');
 
         const sock = new Websock();
-        sock._rQbufferSize = 12 * 1024 * 1024;
+        sock._rQbufferSize = 40 * 1024 * 1024;
         sock._rQlen = sock._rQbufferSize;
         sock._rQi = 0;
 

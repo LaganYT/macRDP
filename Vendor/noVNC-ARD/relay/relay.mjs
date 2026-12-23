@@ -543,7 +543,6 @@ export async function startRelay(options = {}) {
 
     const sockets = new Set();          // every accepted HTTP/WebSocket socket
     const targets = new Set();          // every TCP connection to the target
-    let hibernated = null;              // active RfbHibernateSession when WKWebView is torn down
     let nextId = 1;
 
     // ---- /media: WebSocket ↔ UDP ----
@@ -651,25 +650,14 @@ export async function startRelay(options = {}) {
             clientPaused = false;
             ws.socket.resume();
         });
-        const onTcpData = (chunk) => {
-            if (hibernated && hibernated.tcp === tcp) return;
+        tcp.on('data', (chunk) => {
             if (!ws.send(chunk)) {
                 tcp.pause();
                 ws.socket.once('drain', () => tcp.resume());
             }
-        };
-        tcp.on('data', onTcpData);
+        });
 
         ws.onClose = (code) => {
-            if (hibernated && hibernated.tcp === tcp) {
-                // Keep the authenticated RFB TCP session alive while WKWebView
-                // is torn down; resume draining so the kernel buffer never fills.
-                tcp.removeListener('data', onTcpData);
-                tcp.on('data', () => {});
-                tcp.resume();
-                log(`tcp #${id}: WebSocket closed (${code}), holding TCP socket for hibernated input`);
-                return;
-            }
             if (tcp.destroyed) return;
             cause = cause || `client closed (${code})`;
             if (tcp.connecting) {
@@ -683,10 +671,6 @@ export async function startRelay(options = {}) {
         });
         tcp.on('close', (hadError) => {
             targets.delete(tcp);
-            if (hibernated && hibernated.tcp === tcp) {
-                hibernated.closed = true;
-                hibernated = null;
-            }
             if (hadError) {
                 ws.close(1011, 'Target connection failed');
             } else {
@@ -717,99 +701,25 @@ export async function startRelay(options = {}) {
         return null;
     }
 
-    function readBoundedJson(req, maxBytes) {
-        return new Promise((resolve, reject) => {
-            const chunks = [];
-            let size = 0;
-            req.on('data', (chunk) => {
-                size += chunk.length;
-                if (size > maxBytes) {
-                    reject(new Error('Body too large'));
-                    req.destroy();
-                    return;
-                }
-                chunks.push(chunk);
-            });
-            req.on('end', () => {
-                try {
-                    const text = Buffer.concat(chunks, size).toString('utf8');
-                    resolve(text ? JSON.parse(text) : null);
-                } catch (err) {
-                    reject(err);
-                }
-            });
-            req.on('error', reject);
-        });
-    }
-
-    function sendJson(res, status, payload) {
-        const body = JSON.stringify(payload);
-        res.writeHead(status, {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Content-Length': Buffer.byteLength(body),
-            'Cache-Control': 'no-store',
-        });
-        res.end(body);
-    }
-
     const server = http.createServer((req, res) => {
-        let url;
-        try {
-            url = new URL(req.url, 'http://relay');
-        } catch {
-            res.writeHead(400);
-            res.end();
-            return;
-        }
         if (expectedTokenBuf) {
-            const fromHeader = tokenMatches(req.headers['x-rmacdp-token']);
+            let url;
+            try {
+                url = new URL(req.url, 'http://relay');
+            } catch {
+                res.writeHead(400);
+                res.end();
+                return;
+            }
             const fromQuery = tokenMatches(url.searchParams.get('relayToken'));
             const fromCookie = tokenMatches(cookieToken(req));
-            if (!fromHeader && !fromQuery && !fromCookie) {
+            if (!fromQuery && !fromCookie) {
                 res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
                 res.end('Forbidden');
                 return;
             }
             if (fromQuery) {
                 res.setHeader('Set-Cookie', `rmacdp_relay=${authToken}; Path=/; HttpOnly; SameSite=Strict`);
-            }
-            if (req.method === 'POST' && fromHeader && url.pathname.startsWith('/__rmacdp/')) {
-                if (url.pathname === '/__rmacdp/hibernate') {
-                    void readBoundedJson(req, 8192).then(async (state) => {
-                        for (const tcp of targets) if (tcp.destroyed) targets.delete(tcp);
-                        if (targets.size !== 1) {
-                            sendJson(res, 409, { error: 'Expected exactly one active TCP target' });
-                            return;
-                        }
-                        const [tcp] = targets;
-                        const { RfbHibernateSession } = await import('./rfb-hibernate.mjs');
-                        if (hibernated) hibernated.closed = true;
-                        hibernated = new RfbHibernateSession(tcp, state);
-                        sendJson(res, 200, { hibernated: true });
-                    }).catch(() => sendJson(res, 400, { error: 'Invalid hibernate state' }));
-                    return;
-                }
-                if (url.pathname === '/__rmacdp/foreign-input') {
-                    void readBoundedJson(req, 65536).then((events) => {
-                        if (!hibernated || !hibernated.isOpen()) {
-                            sendJson(res, 410, { error: 'No active hibernated session' });
-                            return;
-                        }
-                        const forwarded = hibernated.forwardBatch(events);
-                        sendJson(res, 200, { forwarded });
-                    }).catch(() => sendJson(res, 400, { error: 'Invalid input batch' }));
-                    return;
-                }
-                if (url.pathname === '/__rmacdp/wake') {
-                    if (hibernated) {
-                        hibernated.close();
-                        hibernated = null;
-                    }
-                    sendJson(res, 200, { woke: true });
-                    return;
-                }
-                sendJson(res, 404, { error: 'Unknown control endpoint' });
-                return;
             }
         }
         serveStatic(webRoot, req, res);
@@ -909,10 +819,6 @@ export async function startRelay(options = {}) {
         if (!closing) {
             clearInterval(countersTimer);
             countersTimer = null;
-            if (hibernated) {
-                hibernated.close();
-                hibernated = null;
-            }
             const closed = new Promise(resolve => server.close(resolve));
             for (const socket of sockets) socket.destroy();
             for (const socket of targets) socket.destroy();

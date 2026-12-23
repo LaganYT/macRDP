@@ -289,6 +289,7 @@ function makeRfbHarness(overrides = {}) {
         _ardServerControlMode: 0,
         _ardAuthKey: null,
         _ardEncryptionEnabled: true,
+        _ardDrawRemotePointer() {},
         _getArdECBCipher() {
             return { encrypt: (payload) => payload.map((b) => b ^ 0xaa) };
         },
@@ -319,6 +320,7 @@ describe('JS RFB.prototype.ardForwardForeignInput', () => {
         assert.equal(rfb.ardForwardForeignInput({ kind: 'mouse', x: 400, y: 300, mask: 0 }), true);
 
         assert.equal(rfb._viewOnly, true, 'local viewOnly must remain true in Observe mode');
+        assert.deepEqual({ ...rfb._ardRemotePointerPos }, { x: 400, y: 300 });
         assert.equal(rfb._ardControlMode, 0, 'UI control mode must remain Observe');
         assert.equal(rfb._ardServerControlMode, 1, 'server control mode tracks promotion');
         assert.deepEqual(sent, [
@@ -598,6 +600,89 @@ describe('JS window.__rmacdpSetLocalViewOnly', () => {
         assert.equal(rfb._viewOnly, true);
     });
 
+    function loadInputLock(rfb) {
+        const start = ardHtmlSource.indexOf('window.__rmacdpSetInputLocked = (locked) => {');
+        assert.notEqual(start, -1, 'missing __rmacdpSetInputLocked in ard.html');
+        const end = ardHtmlSource.indexOf('\n        };', start) + '\n        };'.length;
+        const window = {};
+        const document = { documentElement: { classList: { toggle() {} } } };
+        vm.runInContext('let ardInputLocked = false;\n' + ardHtmlSource.slice(start, end),
+                        vm.createContext({ UI: { rfb }, window, document }));
+        return window.__rmacdpSetInputLocked;
+    }
+
+    it('View Only releases held input, then blocks it without changing the server mode', () => {
+        const { rfb, sent } = loadArdControlMode({ _ardControlMode: 1, _ardPauseViewOnly: false });
+        const calls = [];
+        Object.defineProperty(rfb, 'viewOnly', {
+            get() { return this._viewOnly; },
+            set(value) { calls.push(value); this._viewOnly = value; },
+        });
+        rfb._viewOnly = false;
+        rfb._ardReleaseHeldInput = () => calls.push('release');
+        const setInputLocked = loadInputLock(rfb);
+
+        assert.equal(setInputLocked(true), true);
+        assert.deepEqual(calls, ['release', true]);
+        assert.deepEqual(sent, []);
+
+        rfb.ardControlMode = 1;
+        assert.equal(rfb._viewOnly, true, 'a mode change must not reopen input');
+
+        setInputLocked(false);
+        assert.equal(rfb._viewOnly, false);
+    });
+
+    it('View Only and Pause Video do not release each other', () => {
+        const rfb = { viewOnly: false, ardControlMode: 1, _ardDisplaySwitch: null };
+        const { setLocalViewOnly } = loadLocalViewOnly(rfb);
+        const setInputLocked = loadInputLock(rfb);
+
+        setInputLocked(true);
+        setLocalViewOnly(true);
+        setLocalViewOnly(false);
+        assert.equal(rfb.viewOnly, true, 'resuming the picture keeps View Only');
+
+        setLocalViewOnly(true);
+        setInputLocked(false);
+        assert.equal(rfb.viewOnly, true, 'the pause still owns the gate');
+        setLocalViewOnly(false);
+        assert.equal(rfb.viewOnly, false);
+    });
+
+    function loadSendMouse(rfb) {
+        const source = extractPatchFunction('RFB.prototype._sendMouse = function')
+            .replace('RFB.prototype._sendMouse =', 'globalThis.send =');
+        const sent = [];
+        const context = vm.createContext({
+            _origSendMouse(x, y, mask) { if (!this._viewOnly) sent.push([x, y, mask]); },
+        });
+        vm.runInContext(source, context);
+        return { sent, send: (...args) => context.send.call(rfb, ...args) };
+    }
+
+    it('remembers where this viewer left the remote pointer', () => {
+        const rfb = {
+            _rfbAppleARD: true, _ardDisplaySwitch: null, _viewOnly: false,
+            _rfbConnectionState: 'connected', _ardRemotePointerPos: { x: 0, y: 0 },
+            _display: { absX: x => x * 2, absY: y => y * 2 },
+        };
+        const { sent, send } = loadSendMouse(rfb);
+        send(100, 50, 0);
+        assert.equal(sent.length, 1);
+        assert.deepEqual({ ...rfb._ardRemotePointerPos }, { x: 200, y: 100 });
+
+        rfb._viewOnly = true;
+        send(5, 5, 0);
+        assert.deepEqual({ ...rfb._ardRemotePointerPos }, { x: 200, y: 100 },
+                         'a blocked move must not move the drawn pointer');
+    });
+
+    it('macro input forwarded from other apps still reaches the desktop in View Only', () => {
+        const forward = extractPatchFunction('RFB.prototype.ardForwardForeignInput = function', '\n};');
+        assert.doesNotMatch(forward, /_ardInputLocked/);
+    });
+
     it('reports failure without a connection instead of throwing', () => {
         const { setLocalViewOnly } = loadLocalViewOnly(null);
         assert.equal(setLocalViewOnly(true), false);
@@ -615,17 +700,12 @@ test('source wiring connects ForeignInputShield -> DesktopViewer -> ard.html -> 
     assert.match(ardHtmlSource, /UI\.rfb\.ardForwardForeignInput/);
     assert.match(viewerSource, /func forwardForeignInput\(_ jsonPayload: String\)/);
     assert.match(viewerSource, /func forwardForeignInputBatch\(_ jsonArrayPayload: String\)/);
-    assert.match(viewerSource, /func requestLogoutShortcut/);
-    assert.doesNotMatch(viewerSource, /quitFrontmostBatch|didSendLogoutShortcut/);
-    assert.match(viewerSource, /LogoutDelivery\.payload/);
     assert.match(viewerSource, /func windowShouldClose\(_ sender: NSWindow\) -> Bool/);
     assert.match(viewerSource, /func toggleManualVideoPause\(\)/);
     assert.match(viewerSource, /method_getTypeEncoding/);
     assert.match(viewerSource, /onRequestClose/);
     assert.match(ardPatchSource, /_ardForeignKeys/);
-    assert.match(mainSource, /func watchLogoutCompletion\(/);
-    assert.match(mainSource, /defaultExperimentalResolution = "1366x768"/);
-    assert.match(mainSource, /logoutAttempts\[userID\]/);
+    assert.match(mainSource, /defaultExperimentalResolution = "1920x1080"/);
     assert.match(mainSource, /shieldBadge/);
     assert.match(viewerSource, /guard !stopped, connectionUp else \{ return \}/);
     assert.match(viewerSource, /guard !stopped, connectionUp else \{ return \}/);

@@ -19,7 +19,7 @@
 //
 // This file is deliberately NOT `*.mjs`, so `Tests/check-offline.sh` never
 // discovers or runs it. Nothing here loads a URL, opens a visible window,
-// activates the app, touches the running RmacDP app, or changes system state:
+// activates the app, touches the running macRDP app, or changes system state:
 // it creates one off-screen NSWindow that is never ordered front, loads
 // synthetic HTML with `loadHTMLString`, and measures what the page reports
 // back over a WKScriptMessageHandler.

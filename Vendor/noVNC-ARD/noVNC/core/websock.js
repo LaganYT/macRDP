@@ -17,7 +17,7 @@ import * as Log from './util/logging.js';
 // this has performance issues in some versions Chromium, and
 // doesn't gain a tremendous amount of performance increase in Firefox
 // at the moment.  It may be valuable to turn it on in the future.
-const MAX_RQ_GROW_SIZE = 12 * 1024 * 1024;  // 12 MiB
+const MAX_RQ_GROW_SIZE = 40 * 1024 * 1024;  // 40 MiB
 
 // The receive queue is full and cannot grow any further. The message that
 // could not be appended is lost, so the byte stream now has a gap and must

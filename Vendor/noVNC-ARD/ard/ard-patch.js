@@ -192,6 +192,9 @@ RFB.prototype._negotiateProtocolVersion = function () {
             // Pause Video owns the local viewOnly gate while this is set:
             // control-mode changes must not re-open input behind the pause.
             this._ardPauseViewOnly = this._ardPauseViewOnly ?? false;
+            // View Only: the user locked local input. Survives mode changes.
+            this._ardInputLocked = this._ardInputLocked ?? false;
+            this._ardRemotePointerPos = null;
             this._ardDisplaySwitchTimeoutMs =
                 this._ardDisplaySwitchTimeoutMs ?? ardDisplaySwitchTimeoutMs;
             this._ardRemoteUser = '';
@@ -1009,17 +1012,24 @@ RFB.prototype._ardSendDeferredFramebufferRequest = function () {
 
 // Ask again after 50 ms if the framebuffer still has the same dimensions.
 RFB.prototype._ardRequestFullUpdate = function (w, h) {
-    RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, w, h);
-    RFB.messages.ardAutoFBUpdate(this._sock, 1, 0, 0, w, h);
+    this._ardRequestPicture(0, 0, w, h);
 
     const sock = this._sock;
     const self = this;
     setTimeout(() => {
-        if (self._rfbConnectionState !== 'connected' ||
+        if (self._rfbConnectionState !== 'connected' || self._sock !== sock ||
             self._fbWidth !== w || self._fbHeight !== h) return;
-        RFB.messages.fbUpdateRequest(sock, false, 0, 0, w, h);
-        RFB.messages.ardAutoFBUpdate(sock, 1, 0, 0, w, h);
+        self._ardRequestPicture(0, 0, w, h);
     }, 50);
+};
+
+// Ask for the whole region once, and for pushed updates unless they are
+// paused. A resize or a new display list must not restart a paused stream.
+RFB.prototype._ardRequestPicture = function (x, y, w, h) {
+    RFB.messages.fbUpdateRequest(this._sock, false, x, y, w, h);
+    if (this._ardUpdatesPaused || this._ardManualVideoPaused ||
+        this._ardBackpressurePaused) return;
+    RFB.messages.ardAutoFBUpdate(this._sock, 1, x, y, w, h);
 };
 
 // ===================================================================
@@ -1242,10 +1252,7 @@ RFB.prototype._ardApplyDisplayInfo2 = function (info, rectW, rectH) {
     if (!this._ardDeferredFBURequest && this._rfbConnectionState === 'connected') {
         const rect = this._ardUpdateRect();
         if (rect) {
-            RFB.messages.fbUpdateRequest(this._sock, false, rect.x, rect.y,
-                                         rect.w, rect.h);
-            RFB.messages.ardAutoFBUpdate(this._sock, 1, rect.x, rect.y,
-                                         rect.w, rect.h);
+            this._ardRequestPicture(rect.x, rect.y, rect.w, rect.h);
             this._sock.flush();
         }
     }
@@ -1355,6 +1362,57 @@ RFB.prototype._ardSetPredefinedCursor = function (id) {
     };
     const name = cursorMap[id] || 'default';
     this._canvas.style.cursor = name;
+};
+
+// The remote account's own pointer, drawn over the picture. The canvas cursor
+// follows the local mouse, so it can't show where the remote pointer is while
+// something else, such as a macro, moves it. It is hidden while the local mouse
+// is over the picture and in control, because both pointers are then the same.
+RFB.prototype._ardDrawRemotePointer = function () {
+    if (typeof document === 'undefined' || !this._canvas || !document.body) return;
+    let el = document.getElementById('rmacdp_remote_pointer');
+    const pos = this._ardRemotePointerPos;
+    const rect = this._canvas.getBoundingClientRect();
+    if (!pos || !(this._fbWidth > 0) || !(rect.width > 0) ||
+        (!this._viewOnly && this._canvas.matches(':hover'))) {
+        if (el) el.style.visibility = 'hidden';
+        return;
+    }
+    if (!el) {
+        el = document.createElement('canvas');
+        el.id = 'rmacdp_remote_pointer';
+        document.body.appendChild(el);
+    }
+    // Shapes below 1000 are system cursors without an image: draw an arrow.
+    const shape = this._ardCursorCache.get(this._ardCurrentCursorId) || null;
+    if (el.ardShape !== shape || !el.width || el.ardOwner !== this) {
+        el.ardShape = shape;
+        el.ardOwner = this;
+        el.width = shape ? shape.w : 14;
+        el.height = shape ? shape.h : 21;
+        const ctx = el.getContext('2d');
+        if (shape) {
+            ctx.putImageData(new ImageData(new Uint8ClampedArray(shape.rgba), shape.w, shape.h), 0, 0);
+        } else {
+            ctx.beginPath();
+            for (const [x, y] of [[1, 1], [1, 17], [5, 13], [8, 20], [10, 19], [7, 12], [13, 12]]) {
+                ctx.lineTo(x, y);
+            }
+            ctx.closePath();
+            ctx.fillStyle = '#000';
+            ctx.strokeStyle = '#fff';
+            ctx.fill();
+            ctx.stroke();
+        }
+    }
+    const scale = rect.width / this._fbWidth;
+    // A transform moves the pointer without laying out the page again.
+    el.style.transform = 'translate(' +
+        (rect.left + pos.x * scale - (shape ? shape.hotx : 1)) + 'px, ' +
+        (rect.top + pos.y * scale - (shape ? shape.hoty : 1)) + 'px)';
+    // A game can hide the pointer while it still has a position.
+    el.style.opacity = this._ardCursorVisible ? '1' : '0.5';
+    el.style.visibility = 'visible';
 };
 
 // Cursor visibility helpers
@@ -1544,54 +1602,12 @@ RFB.prototype.ardSetManualVideoPaused = function (paused) {
     return true;
 };
 
-// Export the minimal live RFB transport/encryption state so the localhost
-// relay can keep forwarding ForeignInputShield events while WKWebView is
-// hibernated during Pause Video.
-RFB.prototype.ardExportHibernateState = function () {
-    if (!this._rfbAppleARD || !this._ardEmbeddedViewer || this._ardHp != null) {
-        return null;
-    }
-    if (this._rfbConnectionState !== 'connected' || !this._sock || this._ardDisplaySwitch) {
-        return null;
-    }
-    if (!(this._fbWidth > 0 && this._fbHeight > 0)) {
-        return null;
-    }
-    const toHex = (bytes) => {
-        if (!bytes) return null;
-        let hex = '';
-        for (let i = 0; i < bytes.length; i++) {
-            hex += bytes[i].toString(16).padStart(2, '0');
-        }
-        return hex;
-    };
-    this._sock.flush();
-    const state = {
-        fbWidth: this._fbWidth,
-        fbHeight: this._fbHeight,
-        serverControlMode: this._ardServerControlMode ?? this._ardControlMode ?? 0,
-        encryptionEnabled: !!this._ardEncryptionEnabled,
-    };
-    if (state.encryptionEnabled) {
-        if (!this._ardSessionKey || !this._sock._encSendIV ||
-            typeof this._sock._encSendSeq !== 'number') {
-            return null;
-        }
-        state.sessionKeyHex = toHex(this._ardSessionKey);
-        state.sendIVHex = toHex(this._sock._encSendIV);
-        state.sendSeq = this._sock._encSendSeq;
-    } else if (this._ardAuthKey) {
-        state.authKeyHex = toHex(this._ardAuthKey);
-    }
-    return state;
-};
-
 // Receive-queue backpressure for embedded Standard ARD sessions: when the
 // server pushes high-bandwidth 3D frames faster than the paced JS decoder
-// drains them, pause AutoFBUpdate well before Websock's 12 MiB overflow
+// drains them, pause AutoFBUpdate well before Websock's 40 MiB overflow
 // limit and resume once the backlog drains.
-const ardBackpressureHighWater = 4 * 1024 * 1024;
-const ardBackpressureLowWater = 1 * 1024 * 1024;
+const ardBackpressureHighWater = 10 * 1024 * 1024;
+const ardBackpressureLowWater = 2 * 1024 * 1024;
 
 RFB.prototype._ardCheckReceiveBackpressure = function () {
     if (!this._rfbAppleARD || !this._ardEmbeddedViewer || this._ardHp != null) {
@@ -1650,6 +1666,8 @@ RFB.prototype.ardForwardForeignInput = function (ev) {
         const mask = (ev.mask | 0) & 0x7f;
         this._ardForeignPointer = { x, y, mask };
         RFB.messages.pointerEvent(this._sock, x, y, mask);
+        this._ardRemotePointerPos = { x, y };
+        this._ardDrawRemotePointer();
         return true;
     }
 
@@ -1725,7 +1743,7 @@ Object.defineProperty(RFB.prototype, 'ardControlMode', {
         // Pause Video owns viewOnly until it is released; a mode change must
         // not re-open local input behind the pause.
         if (!this._ardPauseViewOnly) {
-            this._viewOnly = (mode === 0);
+            this._viewOnly = (mode === 0) || !!this._ardInputLocked;
         }
         if (this._rfbConnectionState === 'connected' && this._rfbAppleARD) {
             this._ardServerControlMode = mode;
@@ -1762,8 +1780,7 @@ RFB.prototype._ardQualitySwitch = function () {
     this._sendEncodings();
     RFB.messages.ardSetDisplay(this._sock, this._ardSelectedDisplay);
     if (this._fbWidth > 0 && this._fbHeight > 0) {
-        RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
-        RFB.messages.ardAutoFBUpdate(this._sock, 1, 0, 0, this._fbWidth, this._fbHeight);
+        this._ardRequestPicture(0, 0, this._fbWidth, this._fbHeight);
     }
     this._sock.flush();
     Log.Info("ARD: Quality switch (preset=" + this._ardQualityPreset + ")");
@@ -2120,6 +2137,8 @@ RFB.prototype._handleRect = function () {
             case pseudoEncodingArdCursorPos:  // 1100
                 Log.Debug("ARD: CursorPos — x=" + this._FBU.x + ", y=" + this._FBU.y);
                 this._cursor.move(this._FBU.x, this._FBU.y);
+                this._ardRemotePointerPos = { x: this._FBU.x, y: this._FBU.y };
+                this._ardDrawRemotePointer();
                 return true;
 
             case pseudoEncodingArdDisplayInfo:  // 1101
@@ -2191,15 +2210,15 @@ RFB.prototype._ardHpOffered = function () {
 //
 // The embedded viewer (virtual session, Observe mode, view-only) is the one
 // unattended caller, so its fixed single-display request is gated first.
-// Automatic sizing (no _ardHpDisplay), a standalone viewer, a dual request
-// and High Performance all keep their old path.
+// Automatic sizing (no _ardHpDisplay), a standalone viewer and High
+// Performance all keep their old path.
 RFB.prototype._ardHpRequestVirtualDisplay = function () {
     const highPerf = this._ardHpWanted() && this._ardHpVirtualDisplay !== false;
     const sizedStandard = !highPerf && !!this._ardHpDisplay &&
                           this._ardSessionType === sessionCmdConnectToVirtualDisplay;
     if (!highPerf && !sizedStandard) return true;
     const embedded = this._viewOnly === true && (this._ardControlMode ?? 1) === 0;
-    if (sizedStandard && embedded && !this._ardSecondDisplay) {
+    if (sizedStandard && embedded) {
         const gate = this._ardFixedVirtualRequestGate();
         if (!gate.allowed) {
             // Visible failure, not a quiet fall back to sharing the console:
@@ -2220,12 +2239,6 @@ RFB.prototype._ardHpRequestVirtualDisplay = function () {
                  (sizedStandard ? " (Standard quality, experimental)" : ""));
     }
     const displays = display ? [display] : undefined;
-    if (displays && sizedStandard && this._ardSecondDisplay) {
-        const second = virtualDisplayFor(this._ardSecondDisplay);
-        second.name += ' 2';
-        displays.push(second);
-        Log.Info("ARD: also requesting a second virtual display");
-    }
     RFB.messages.ardVirtualDisplay(this._sock, buildVirtualDisplayMessage(displays));
     this._ardVirtualDisplayAsked = true;
     return true;
@@ -2609,7 +2622,13 @@ RFB.prototype._sendMouse = function (x, y, mask) {
         const ardMask = (mask & ~0x06)
                       | (((mask >> 2) & 1) << 1)   // VNC right  → macOS bit 1
                       | (((mask >> 1) & 1) << 2);   // VNC middle → macOS bit 2
-        return _origSendMouse.call(this, x, y, ardMask);
+        _origSendMouse.call(this, x, y, ardMask);
+        // The server doesn't report moves this viewer made, so remember them.
+        // Otherwise the drawn pointer jumps back to the last reported position.
+        if (this._rfbConnectionState === 'connected' && !this._viewOnly) {
+            this._ardRemotePointerPos = { x: this._display.absX(x), y: this._display.absY(y) };
+        }
+        return;
     }
     return _origSendMouse.call(this, x, y, mask);
 };

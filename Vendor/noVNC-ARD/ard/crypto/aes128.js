@@ -52,17 +52,18 @@ const RCON = new Uint8Array([
     0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36,
 ]);
 
-// Precomputed MixColumns lookup tables for encryption
-const T0 = new Uint32Array(256);
-const T1 = new Uint32Array(256);
-const T2 = new Uint32Array(256);
-const T3 = new Uint32Array(256);
+// Precomputed MixColumns lookup tables for encryption. Signed words keep every
+// step in integer arithmetic; unsigned ones above 2^31 become doubles.
+const T0 = new Int32Array(256);
+const T1 = new Int32Array(256);
+const T2 = new Int32Array(256);
+const T3 = new Int32Array(256);
 
 // Precomputed InvMixColumns lookup tables for decryption
-const IT0 = new Uint32Array(256);
-const IT1 = new Uint32Array(256);
-const IT2 = new Uint32Array(256);
-const IT3 = new Uint32Array(256);
+const IT0 = new Int32Array(256);
+const IT1 = new Int32Array(256);
+const IT2 = new Int32Array(256);
+const IT3 = new Int32Array(256);
 
 function xtime(a) { return ((a << 1) ^ (((a >>> 7) & 1) * 0x1b)) & 0xff; }
 
@@ -95,8 +96,8 @@ function xtime(a) { return ((a << 1) ^ (((a >>> 7) & 1) * 0x1b)) & 0xff; }
 
 class AES128 {
     constructor(keyBytes) {
-        this._encKey = new Uint32Array(44);
-        this._decKey = new Uint32Array(44);
+        this._encKey = new Int32Array(44);
+        this._decKey = new Int32Array(44);
 
         const k = this._encKey;
         for (let i = 0; i < 4; i++) {
@@ -283,17 +284,43 @@ export class AES128CBC {
         const x = ciphertext instanceof Uint8Array ? ciphertext : new Uint8Array(ciphertext);
         if (x.length % 16 !== 0) { return null; }
         const out = new Uint8Array(x.length);
-        // CBC chains against the previous input block. Keep the input read-only
-        // and reuse the same 16-byte scratch for the entire record.
-        const dec = new Uint8Array(16);
-        if (!(iv instanceof Uint8Array)) iv = new Uint8Array(iv);
+        // CBC chains against the previous input block, held in p0 to p3. This is
+        // decryptBlock written out, because every picture passes through it.
+        const k = this._cipher._decKey;
+        const ek = this._cipher._encKey;
+        let p0 = (iv[0] << 24) | (iv[1] << 16) | (iv[2] << 8) | iv[3];
+        let p1 = (iv[4] << 24) | (iv[5] << 16) | (iv[6] << 8) | iv[7];
+        let p2 = (iv[8] << 24) | (iv[9] << 16) | (iv[10] << 8) | iv[11];
+        let p3 = (iv[12] << 24) | (iv[13] << 16) | (iv[14] << 8) | iv[15];
         for (let pos = 0; pos < x.length; pos += 16) {
-            this._cipher.decryptBlock(x, pos, dec);
-            const prev = pos === 0 ? iv : x;
-            const base = pos === 0 ? 0 : pos - 16;
-            for (let j = 0; j < 16; j++) {
-                out[pos + j] = dec[j] ^ prev[base + j];
+            const c0 = (x[pos] << 24) | (x[pos + 1] << 16) | (x[pos + 2] << 8) | x[pos + 3];
+            const c1 = (x[pos + 4] << 24) | (x[pos + 5] << 16) | (x[pos + 6] << 8) | x[pos + 7];
+            const c2 = (x[pos + 8] << 24) | (x[pos + 9] << 16) | (x[pos + 10] << 8) | x[pos + 11];
+            const c3 = (x[pos + 12] << 24) | (x[pos + 13] << 16) | (x[pos + 14] << 8) | x[pos + 15];
+            let s0 = c0 ^ ek[40];
+            let s1 = c1 ^ ek[41];
+            let s2 = c2 ^ ek[42];
+            let s3 = c3 ^ ek[43];
+            for (let ki = 36; ki > 0; ki -= 4) {
+                const t0 = IT0[s0 >>> 24] ^ IT1[(s3 >>> 16) & 0xff] ^ IT2[(s2 >>> 8) & 0xff] ^ IT3[s1 & 0xff] ^ k[ki];
+                const t1 = IT0[s1 >>> 24] ^ IT1[(s0 >>> 16) & 0xff] ^ IT2[(s3 >>> 8) & 0xff] ^ IT3[s2 & 0xff] ^ k[ki + 1];
+                const t2 = IT0[s2 >>> 24] ^ IT1[(s1 >>> 16) & 0xff] ^ IT2[(s0 >>> 8) & 0xff] ^ IT3[s3 & 0xff] ^ k[ki + 2];
+                const t3 = IT0[s3 >>> 24] ^ IT1[(s2 >>> 16) & 0xff] ^ IT2[(s1 >>> 8) & 0xff] ^ IT3[s0 & 0xff] ^ k[ki + 3];
+                s0 = t0; s1 = t1; s2 = t2; s3 = t3;
             }
+            p0 ^= ((INV_SBOX[s0 >>> 24] << 24) | (INV_SBOX[(s3 >>> 16) & 0xff] << 16) |
+                   (INV_SBOX[(s2 >>> 8) & 0xff] << 8) | INV_SBOX[s1 & 0xff]) ^ ek[0];
+            p1 ^= ((INV_SBOX[s1 >>> 24] << 24) | (INV_SBOX[(s0 >>> 16) & 0xff] << 16) |
+                   (INV_SBOX[(s3 >>> 8) & 0xff] << 8) | INV_SBOX[s2 & 0xff]) ^ ek[1];
+            p2 ^= ((INV_SBOX[s2 >>> 24] << 24) | (INV_SBOX[(s1 >>> 16) & 0xff] << 16) |
+                   (INV_SBOX[(s0 >>> 8) & 0xff] << 8) | INV_SBOX[s3 & 0xff]) ^ ek[2];
+            p3 ^= ((INV_SBOX[s3 >>> 24] << 24) | (INV_SBOX[(s2 >>> 16) & 0xff] << 16) |
+                   (INV_SBOX[(s1 >>> 8) & 0xff] << 8) | INV_SBOX[s0 & 0xff]) ^ ek[3];
+            out[pos] = p0 >>> 24; out[pos + 1] = p0 >>> 16; out[pos + 2] = p0 >>> 8; out[pos + 3] = p0;
+            out[pos + 4] = p1 >>> 24; out[pos + 5] = p1 >>> 16; out[pos + 6] = p1 >>> 8; out[pos + 7] = p1;
+            out[pos + 8] = p2 >>> 24; out[pos + 9] = p2 >>> 16; out[pos + 10] = p2 >>> 8; out[pos + 11] = p2;
+            out[pos + 12] = p3 >>> 24; out[pos + 13] = p3 >>> 16; out[pos + 14] = p3 >>> 8; out[pos + 15] = p3;
+            p0 = c0; p1 = c1; p2 = c2; p3 = c3;
         }
         return { data: out, iv: new Uint8Array(x.length ? x.subarray(-16) : iv) };
     }

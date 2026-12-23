@@ -103,7 +103,6 @@ function makeRfb(h, overrides = {}) {
         _ardHpFailed: false,
         _ardHpVirtualDisplay: true,
         _ardHpDisplay: { width: 1280, height: 720, scale: 1 },
-        _ardSecondDisplay: null,
         _ardSessionType: CONNECT_TO_VIRTUAL,
         _ardSessionGranted: true,
         _ardSessionGrantedCommand: CONNECT_TO_VIRTUAL,
@@ -313,17 +312,6 @@ describe('fixed Standard virtual request: other paths preserved', () => {
         });
         strictEqual(rfb._ardHpRequestVirtualDisplay(), true);
         equal(has(h, 'virtualDisplay'), true);
-        deepStrictEqual(h.failures, []);
-    });
-
-    it('a dual request is not gated', () => {
-        const h = makeHarness();
-        const rfb = makeRfb(h, {
-            ...refusingState,
-            _ardSecondDisplay: { width: 1366, height: 768, scale: 1 },
-        });
-        strictEqual(rfb._ardHpRequestVirtualDisplay(), true);
-        equal(displayCount(h), 2);
         deepStrictEqual(h.failures, []);
     });
 

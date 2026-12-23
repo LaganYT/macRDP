@@ -230,7 +230,6 @@ function makeRFB() {
         _ardDisplays: [],
         _ardSelectedDisplay: null,
         _ardHp: null,
-        _ardSecondDisplay: false,
         ardControlMode: 1,
         ardQualityPreset: 'adaptive',
         ardSelectedDisplay: null,

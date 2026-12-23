@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Offline wire tests for the dual virtual-display request in
+// Offline wire tests for the virtual-display request in
 // Vendor/noVNC-ARD/ard/ard-patch.js and the URL values that feed it.
 //
 // The real request method, session setup and URL helper are lifted out of the
@@ -178,7 +178,6 @@ function makeRfb(h, overrides = {}) {
         _ardServerOffersHp: true,
         _ardHpVirtualDisplay: true,
         _ardHpDisplay: null,
-        _ardSecondDisplay: null,
         _ardSessionType: VIRTUAL_LOGIN,
         _ardControlMode: 1,
         _ardSelectedDisplay: null,
@@ -214,105 +213,57 @@ function kinds(h) {
 // ---------------------------------------------------------------------------
 
 describe('URL values that feed the request', () => {
-    it('reads the exact dual URL case-insensitively', () => {
+    it('reads the display URL case-insensitively', () => {
         const get = urlGetter(
-            '?ardSessionType=virtual&ardControlMode=0&view_only=true' +
-            '&ardResolution=1280x720@1&ardSecondDisplay=1366x768@1&rmacdpDual=1');
+            '?ardSessionType=virtual&ardControlMode=0&view_only=true&ardResolution=1280x720@1');
         strictEqual(get('ardResolution'), '1280x720@1');
-        strictEqual(get('ardSecondDisplay'), '1366x768@1');
-        strictEqual(get('rmacdpDual'), '1');
         strictEqual(get('ARDRESOLUTION'), '1280x720@1');
         strictEqual(get('missing'), null);
     });
 
-    it('parses both requests independently', () => {
-        const get = urlGetter(
-            '?ardResolution=1280x720@1&ardSecondDisplay=1366x768@1');
+    it('parses the request', () => {
+        const get = urlGetter('?ardResolution=1280x720@1');
         deepStrictEqual(parseDisplayRequest(get('ardResolution')),
             { width: 1280, height: 720, scale: 1 });
-        deepStrictEqual(parseDisplayRequest(get('ardSecondDisplay')),
-            { width: 1366, height: 768, scale: 1 });
     });
 });
 
 // ---------------------------------------------------------------------------
-// Two records
+// One record
 // ---------------------------------------------------------------------------
 
-describe('dual display request', () => {
-    it('two different sizes produce two independent records', () => {
-        const get = urlGetter(
-            '?ardResolution=1280x720@1&ardSecondDisplay=1366x768@1&rmacdpDual=1');
-        strictEqual(get('rmacdpDual'), '1');
+describe('display request', () => {
+    it('a request produces one complete record', () => {
+        const get = urlGetter('?ardResolution=1280x720@1');
         const h = makeHarness();
-        const rfb = makeRfb(h, {
-            _ardHpDisplay: parseDisplayRequest(get('ardResolution')),
-            _ardSecondDisplay: parseDisplayRequest(get('ardSecondDisplay')),
-        });
+        const rfb = makeRfb(h, { _ardHpDisplay: parseDisplayRequest(get('ardResolution')) });
         rfb._ardHpRequestVirtualDisplay();
         strictEqual(rfb._ardVirtualDisplayAsked, true);
 
         const displays = sentDisplays(h);
-        equal(displays.length, 2);
+        equal(displays.length, 1);
         deepStrictEqual(recordShape(displays[0]), {
             name: 'Screen Sharing Virtual Display',
             mode: { pixelWidth: 1280, pixelHeight: 720, width: 1280, height: 720, refresh: 60 },
             largest: [7680, 4320],
             seven: 7,
         });
-        deepStrictEqual(recordShape(displays[1]), {
-            name: 'Screen Sharing Virtual Display 2',
-            mode: { pixelWidth: 1366, pixelHeight: 768, width: 1366, height: 768, refresh: 60 },
-            largest: [7680, 4320],
-            seven: 7,
-        });
-        // Independent records: separate offsets and lengths, no shared mode.
         equal(displays[0].offset, 12);
-        equal(displays[1].offset, 12 + displays[0].length);
         equal(displays[0].length, 184);
-        equal(displays[1].length, 184);
-        near(displays[0].widthMm, 1280 * 25.4 / 132, 'first width mm');
-        near(displays[1].widthMm, 1366 * 25.4 / 132, 'second width mm');
+        near(displays[0].widthMm, 1280 * 25.4 / 132, 'width mm');
     });
 
-    it('the same size still produces two records, not one', () => {
+    it('a window-sized request uses the viewport', () => {
+        const get = urlGetter('?ardResolution=window');
         const h = makeHarness();
-        const size = { width: 1280, height: 720, scale: 1 };
-        const rfb = makeRfb(h, { _ardHpDisplay: size, _ardSecondDisplay: size });
-        rfb._ardHpRequestVirtualDisplay();
-        const displays = sentDisplays(h);
-        equal(displays.length, 2);
-        deepStrictEqual(displays[0].modes[0], displays[1].modes[0]);
-        equal(displays[0].name, 'Screen Sharing Virtual Display');
-        equal(displays[1].name, 'Screen Sharing Virtual Display 2');
-    });
-
-    it('a single display request produces one record', () => {
-        const h = makeHarness();
-        const rfb = makeRfb(h, { _ardHpDisplay: { width: 1280, height: 720, scale: 1 } });
+        const rfb = makeRfb(h, {
+            _ardHpDisplay: parseDisplayRequest(get('ardResolution'), { width: 1440, height: 900 }),
+        });
         rfb._ardHpRequestVirtualDisplay();
         const displays = sentDisplays(h);
         equal(displays.length, 1);
-        equal(displays[0].name, 'Screen Sharing Virtual Display');
-        equal(displays[0].modes[0].pixelWidth, 1280);
-    });
-
-    it('automatic (window) first display plus a numeric second', () => {
-        const get = urlGetter('?ardResolution=window&ardSecondDisplay=1366x768@1');
-        const viewport = { width: 1440, height: 900 };
-        const h = makeHarness();
-        const rfb = makeRfb(h, {
-            _ardHpDisplay: parseDisplayRequest(get('ardResolution'), viewport),
-            _ardSecondDisplay: parseDisplayRequest(get('ardSecondDisplay')),
-        });
-        rfb._ardHpRequestVirtualDisplay();
-        const displays = sentDisplays(h);
-        equal(displays.length, 2);
         deepStrictEqual(displays[0].modes[0], {
             pixelWidth: 1440, pixelHeight: 900, width: 1440, height: 900, refresh: 60,
-        });
-        deepStrictEqual(displays[1].modes[0], {
-            pixelWidth: 1366, pixelHeight: 768, width: 1366, height: 768, refresh: 60,
         });
     });
 
@@ -321,18 +272,15 @@ describe('dual display request', () => {
         const rfb = makeRfb(h, {
             _ardSessionType: 1,
             _ardHpDisplay: { width: 1280, height: 720, scale: 1 },
-            _ardSecondDisplay: { width: 1366, height: 768, scale: 1 },
         });
         rfb._ardHpRequestVirtualDisplay();
         equal(h.order.some(entry => entry[0] === 'virtualDisplay'), false);
         strictEqual(rfb._ardVirtualDisplayAsked, false);
     });
 
-    it('a second display alone is not requested', () => {
+    it('no size in Standard quality requests nothing', () => {
         const h = makeHarness();
-        const rfb = makeRfb(h, {
-            _ardSecondDisplay: { width: 1366, height: 768, scale: 1 },
-        });
+        const rfb = makeRfb(h);
         rfb._ardHpRequestVirtualDisplay();
         equal(h.order.some(entry => entry[0] === 'virtualDisplay'), false);
     });
@@ -343,14 +291,13 @@ describe('dual display request', () => {
 // ---------------------------------------------------------------------------
 
 describe('High Performance', () => {
-    it('HP wanted: only the HP display is requested, the second is ignored', () => {
+    it('HP wanted: the HP display is requested', () => {
         const h = makeHarness();
         const rfb = makeRfb(h, {
             _ardQualityPreset: 'highperf',
             _ardHpAllowed: true,
             _ardHpMediaUrl: 'media',
             _ardHpDisplay: { width: 1280, height: 720, scale: 2 },
-            _ardSecondDisplay: { width: 1366, height: 768, scale: 1 },
         });
         rfb._ardHpRequestVirtualDisplay();
         const displays = sentDisplays(h);
@@ -361,17 +308,16 @@ describe('High Performance', () => {
         });
     });
 
-    it('HP not wanted: the Standard virtual login still carries the second', () => {
+    it('HP not wanted: the Standard virtual login carries the display', () => {
         const h = makeHarness();
         const rfb = makeRfb(h, {
             _ardQualityPreset: 'highperf',
             _ardHpAllowed: false,
             _ardHpDisplay: { width: 1280, height: 720, scale: 1 },
-            _ardSecondDisplay: { width: 1366, height: 768, scale: 1 },
         });
         rfb._ardHpRequestVirtualDisplay();
         const displays = sentDisplays(h);
-        equal(displays.length, 2);
+        equal(displays.length, 1);
     });
 
     it('ardHpVirtualDisplay=false falls back to the Standard virtual login', () => {
@@ -382,11 +328,10 @@ describe('High Performance', () => {
             _ardHpMediaUrl: 'media',
             _ardHpVirtualDisplay: false,
             _ardHpDisplay: { width: 1280, height: 720, scale: 1 },
-            _ardSecondDisplay: { width: 1366, height: 768, scale: 1 },
         });
         rfb._ardHpRequestVirtualDisplay();
         const displays = sentDisplays(h);
-        equal(displays.length, 2);
+        equal(displays.length, 1);
     });
 
     it('no display and HP on asks for the default display once', () => {
@@ -395,7 +340,6 @@ describe('High Performance', () => {
             _ardQualityPreset: 'highperf',
             _ardHpAllowed: true,
             _ardHpMediaUrl: 'media',
-            _ardSecondDisplay: { width: 1366, height: 768, scale: 1 },
         });
         rfb._ardHpRequestVirtualDisplay();
         const displays = sentDisplays(h);
@@ -415,7 +359,6 @@ describe('protocol order', () => {
         const h = makeHarness();
         const rfb = makeRfb(h, {
             _ardHpDisplay: { width: 1280, height: 720, scale: 1 },
-            _ardSecondDisplay: { width: 1366, height: 768, scale: 1 },
         });
         rfb._ardSendSessionSetup();
         deepStrictEqual(kinds(h), [
@@ -432,12 +375,11 @@ describe('protocol order', () => {
         const rfb = makeRfb(h, {
             _ardControlMode: 0,
             _ardHpDisplay: { width: 1280, height: 720, scale: 1 },
-            _ardSecondDisplay: { width: 1366, height: 768, scale: 1 },
         });
         rfb._ardSendSessionSetup();
         deepStrictEqual(h.order[1], ['setMode', 0]);
         const displays = sentDisplays(h);
-        equal(displays.length, 2);
+        equal(displays.length, 1);
     });
 
     it('encryption is requested after encodings and before the first update', () => {
