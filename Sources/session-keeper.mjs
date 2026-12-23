@@ -5,7 +5,7 @@
 // session as one more viewer, observes only, and never asks for a picture.
 //
 // It never reconnects. The same request signs the account in when it is signed
-// out, so only RmacDP may start this, after checking that it is signed in.
+// out, so only macRDP may start this, after checking that it is signed in.
 
 import net from 'node:net';
 import {chmodSync, unlinkSync} from 'node:fs';
@@ -16,7 +16,7 @@ import {pathToFileURL} from 'node:url';
 const HANDSHAKE_TIMEOUT_MS = 15_000;
 // A connection that is dropped right after it was granted holds nothing.
 const SETTLE_MS = 2_000;
-// Tells RmacDP not to try the same password again, which could lock the account.
+// Tells macRDP not to try the same password again, which could lock the account.
 const EXIT_REFUSED = 2;
 
 /** The account name and password, encrypted the way Screen Sharing expects. */

@@ -173,7 +173,7 @@ struct FixedResolutionGuard: Equatable {
     }
 
     /// Compares the window server's console user with the account running
-    /// RmacDP. A missing or empty name is unknown, not a mismatch.
+    /// macRDP. A missing or empty name is unknown, not a mismatch.
     static func consoleOwner(consoleUserName: String?,
                              currentUserName: String) -> ConsoleOwnerState {
         guard let consoleUserName, !consoleUserName.isEmpty else { return .unknown }
@@ -226,7 +226,7 @@ struct FixedResolutionGuard: Equatable {
         return .unknown
     }
 
-    /// Compares the owner of /dev/console with the account running RmacDP.
+    /// Compares the owner of /dev/console with the account running macRDP.
     /// A missing owner is unknown, not a match.
     static func consoleDeviceOwner(_ ownerUID: uid_t?,
                                    currentUID: uid_t) -> ConsoleOwnerState {
@@ -338,7 +338,7 @@ struct FixedResolutionGuard: Equatable {
     /// `final sessionDictionary` record and its end from `LogoutComplete`.
     /// Correlating both by PID means a bare logout line can never count for an
     /// unrelated account, and a target session without a logout refuses. The
-    /// result needs only the log, so it still classifies after RmacDP
+    /// result needs only the log, so it still classifies after macRDP
     /// relaunches and the original PID is gone.
     static func loginwindowLog(_ output: String?, targetUserName: String,
                                targetUserID: uid_t) -> LoginwindowLogState {
@@ -546,15 +546,15 @@ struct FixedResolutionGuard: Equatable {
         }
         switch console {
         case .unknown:
-            return .refuse("RmacDP can’t confirm that this is the session on the physical display, so it won’t request a fixed resolution.")
+            return .refuse("macRDP can’t confirm that this is the session on the physical display, so it won’t request a fixed resolution.")
         case .offConsole:
-            return .refuse("RmacDP is not running in the session on the physical display. Switch back to that session before using a fixed resolution.")
+            return .refuse("macRDP is not running in the session on the physical display. Switch back to that session before using a fixed resolution.")
         case .onConsole:
             break
         }
         switch owner {
         case .unknown:
-            return .refuse("RmacDP can’t confirm which account owns the physical display, so it won’t request a fixed resolution.")
+            return .refuse("macRDP can’t confirm which account owns the physical display, so it won’t request a fixed resolution.")
         case .anotherUser:
             return .refuse("Another account owns the physical display. Switch back to it before using a fixed resolution.")
         case .currentUser:
@@ -562,7 +562,7 @@ struct FixedResolutionGuard: Equatable {
         }
         switch target {
         case .unknown:
-            return .refuse("RmacDP can’t confirm that the account is logged out. Fixed resolution is refused when that is unknown.")
+            return .refuse("macRDP can’t confirm that the account is logged out. Fixed resolution is refused when that is unknown.")
         case .loggedIn:
             return .attach
         case .loggedOut:
@@ -624,7 +624,7 @@ enum AgentSetup {
         case .invalid: return "Select a different local user account to set up its background agent."
         case .install: return "The background agent isn’t set up for this account. It shows the account’s own pointer and prevents a known screen freeze if the account signs out."
         case .repair: return "The background agent’s files are missing. Run setup to repair it."
-        case .update: return "This account has an agent from an earlier version, or one set up by a different account. Update it so RmacDP can close the account’s apps."
+        case .update: return "This account has an agent from an earlier version, or one set up by a different account. Update it so macRDP can close the account’s apps."
         case .ready: return "The background agent is set up for this account."
         }
     }
@@ -664,7 +664,7 @@ enum AgentSetup {
         return ["-e", """
             on run argv
                 set cmd to "/bin/bash " & quoted form of (item 1 of argv) & " " & quoted form of (item 2 of argv) & " " & quoted form of (item 3 of argv) & " --invoker " & quoted form of (item 4 of argv)
-                do shell script cmd with administrator privileges with prompt "Install the RmacDP background agent."
+                do shell script cmd with administrator privileges with prompt "Install the macRDP background agent."
             end run
             """, installer, target, agentPath, invoker]
     }
@@ -1004,7 +1004,7 @@ struct ForeignInputTranslator {
 /// originating from another macOS user account (e.g. a macro running in `test`
 /// calling `CGEventPost(kCGHIDEventTap, ...)`) BEFORE WindowServer merges them
 /// into the shared HID button/key state, and forwards them in batches over
-/// RmacDP's RFB connection into that account's remote desktop viewer. Because
+/// macRDP's RFB connection into that account's remote desktop viewer. Because
 /// Apple's ScreensharingAgent injects RFB events with `kCGSessionEventTap`,
 /// forwarded events stay inside the remote session and never loop back.
 final class ForeignInputShield {
@@ -1293,7 +1293,7 @@ final class ForeignInputShield {
         let hasCtrl = flags.contains(.maskControl)
         let hasShift = flags.contains(.maskShift)
 
-        // Never intercept RmacDP's own Quit (⌘Q) or Disconnect All (⌘⇧D).
+        // Never intercept macRDP's own Quit (⌘Q) or Disconnect All (⌘⇧D).
         if hasCmd && keyCode == 0x0C { return false }
         if hasCmd && hasShift && keyCode == 0x02 { return false }
 
@@ -1744,13 +1744,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         }
     }
 
-    private let status = StatusBannerLabel(wrappingLabelWithString: "Keep RmacDP open while viewing the second desktop.")
+    private let status = StatusBannerLabel(wrappingLabelWithString: "Keep macRDP open while viewing the second desktop.")
 #else
-    private let status = NSTextField(wrappingLabelWithString: "Keep RmacDP open while viewing the second desktop.")
+    private let status = NSTextField(wrappingLabelWithString: "Keep macRDP open while viewing the second desktop.")
 #endif
-    private lazy var keepAwake = NSButton(checkboxWithTitle: "Prevent idle sleep while RmacDP is open",
+    private lazy var keepAwake = NSButton(checkboxWithTitle: "Prevent idle sleep while macRDP is open",
                                           target: self, action: #selector(updateLaunchOptions))
-    private lazy var minimizeLauncher = NSButton(checkboxWithTitle: "Minimize RmacDP after opening the viewer",
+    private lazy var minimizeLauncher = NSButton(checkboxWithTitle: "Minimize macRDP after opening the viewer",
                                                  target: self, action: #selector(updateLaunchOptions))
 #if RMACDP_EXPERIMENTAL
     private lazy var closeAppsOnClose = NSButton(checkboxWithTitle: "Close the account’s apps when I close its viewer",
@@ -1823,8 +1823,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let copy: (String, String)
         switch step {
         case .runtime: copy = ("Check Files", "The viewer needs its bundled runtime and display files.")
-        case .accessibility: copy = ("Grant Access", "Allow RmacDP in Accessibility to keep remote input separate.")
-        case .restart: copy = ("Relaunch", "Restart RmacDP to activate the input shield.")
+        case .accessibility: copy = ("Grant Access", "Allow macRDP in Accessibility to keep remote input separate.")
+        case .restart: copy = ("Relaunch", "Restart macRDP to activate the input shield.")
         case .checking: copy = ("", "Checking Screen Sharing…")
         case .sharing: copy = ("Open Sharing", "Turn on Screen Sharing and allow the second account.")
         case .account: copy = ("Select Account", "Choose a different standard macOS account for the second desktop.")
@@ -1867,7 +1867,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         button.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Relaunch")
         button.contentTintColor = .systemBlue
         button.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.14).cgColor
-        button.toolTip = "Relaunch RmacDP to pick up new Accessibility permissions."
+        button.toolTip = "Relaunch macRDP to pick up new Accessibility permissions."
         return button
     }()
     private var screenSharingProbe: NWConnection?
@@ -1918,7 +1918,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             [weak self] app, _ in
             self?.updateAppIcon(for: app.effectiveAppearance)
         }
-        window.title = "RmacDP"
+        window.title = "macRDP"
         window.isReleasedWhenClosed = false
         if !isOffConsole {
 #if RMACDP_EXPERIMENTAL
@@ -1929,7 +1929,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         }
 
 #if RMACDP_EXPERIMENTAL
-        let title = NSTextField(labelWithString: "RmacDP")
+        let title = NSTextField(labelWithString: "macRDP")
         title.font = .systemFont(ofSize: 20, weight: .bold)
         setupHint.stringValue = "Checking this Mac…"
         let instructions = setupHint
@@ -2096,7 +2096,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let kbHeading = NSTextField(labelWithString: "Keyboard & Clipboard")
         kbHeading.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
         kbHeading.textColor = .systemBlue
-        let kbHint = NSTextField(wrappingLabelWithString: "Quit (⌘Q) and Disconnect All (⌘⇧D) always stay local to RmacDP.")
+        let kbHint = NSTextField(wrappingLabelWithString: "Quit (⌘Q) and Disconnect All (⌘⇧D) always stay local to macRDP.")
         kbHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         kbHint.textColor = .secondaryLabelColor
         let kbCard = makeTintedCard(views: [kbHeading, forwardShortcutsBox, autoSyncClipboardBox, kbHint], tint: .systemBlue)
@@ -2334,7 +2334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             title: axTrusted ? "Accessibility" : "Grant Accessibility",
             ok: axTrusted,
             hint: axTrusted
-                ? "Accessibility is enabled for RmacDP."
+                ? "Accessibility is enabled for macRDP."
                 : "Click to open the Accessibility permission prompt."
         )
 
@@ -2349,7 +2349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                 title: missing,
                 ok: false,
                 hint: !hasNode
-                    ? "Reinstall RmacDP to restore the bundled runtime."
+                    ? "Reinstall macRDP to restore the bundled runtime."
                     : "Bundled noVNC-ARD resources are missing; rebuild the app."
             )
         }
@@ -2447,7 +2447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
               username == target, AgentSetup.inspect(target) != .invalid else { return }
         guard let command = AgentSetup.arguments(bundle: Bundle.main.bundleURL, target: target,
                                                  invoker: NSUserName()) else {
-            status.stringValue = "Setup files are missing. Open a complete RmacDP build."
+            status.stringValue = "Setup files are missing. Open a complete macRDP build."
             return
         }
         installingAgentFor = target
@@ -2488,9 +2488,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     @objc private func showRuntimeHint() {
         let hasNode = DesktopViewer.findNodeExecutable() != nil
         if !hasNode {
-            status.stringValue = "The viewer runtime is missing. Reinstall the complete RmacDP app."
+            status.stringValue = "The viewer runtime is missing. Reinstall the complete macRDP app."
         } else {
-            status.stringValue = "Bundled noVNC-ARD viewer files are missing. Rebuild RmacDP."
+            status.stringValue = "Bundled noVNC-ARD viewer files are missing. Rebuild macRDP."
         }
     }
 
@@ -3152,7 +3152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                     statusPath: SessionKeeper.statusPath(userID, in: Self.keeperDirectory),
                     username: request.username, password: request.password, displays: request.displays)
             } catch {
-                NSLog("RmacDP session keeper could not start: %@", error.localizedDescription)
+                NSLog("macRDP session keeper could not start: %@", error.localizedDescription)
             }
         }
     }
@@ -3231,11 +3231,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let kept = desktopViewers.keys.allSatisfy(isKept)
         guard reason == nil, !names.isEmpty else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "Quit RmacDP and disconnect \(names)?"
-        alert.informativeText = "Stop any macro there first. RmacDP sends its clicks and key presses to that account, so once RmacDP quits they may land on your own desktop.\n\n"
-            + (kept ? "The account stays signed in, and you can open RmacDP and connect again."
+        alert.messageText = "Quit macRDP and disconnect \(names)?"
+        alert.informativeText = "Stop any macro there first. macRDP sends its clicks and key presses to that account, so once macRDP quits they may land on your own desktop.\n\n"
+            + (kept ? "The account stays signed in, and you can open macRDP and connect again."
                     : "The account stays signed in, but its display goes away. You’ll need to restart your Mac to see its desktop properly again.")
-            + "\n\nTo keep a macro running, close the viewer and leave RmacDP open."
+            + "\n\nTo keep a macro running, close the viewer and leave macRDP open."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
@@ -3423,7 +3423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     /// Reads SCDynamicStore's console user session list. Only the fields the
     /// guard compares are kept; anything missing stays nil and refuses there.
     nonisolated private func consoleSessionEntries() -> [ConsoleSessionEntry]? {
-        guard let store = SCDynamicStoreCreate(nil, "RmacDP" as CFString, nil, nil),
+        guard let store = SCDynamicStoreCreate(nil, "macRDP" as CFString, nil, nil),
               let value = SCDynamicStoreCopyValue(
                 store, "State:/Users/ConsoleUser" as CFString) as? [String: Any],
               let sessions = value["SessionInfo"] as? [[String: Any]] else { return nil }
@@ -3575,13 +3575,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let alert = NSAlert()
         alert.messageText = "Before you connect"
         alert.informativeText = """
-            RmacDP uses Apple’s Screen Sharing, which has macOS bugs that can affect your whole Mac. They happen when the second account signs out or its display goes away, so RmacDP avoids both.
+            macRDP uses Apple’s Screen Sharing, which has macOS bugs that can affect your whole Mac. They happen when the second account signs out or its display goes away, so macRDP avoids both.
 
             • Closing the viewer only hides it. The second account stays signed in and its apps keep running. Click Show to see it again.
 
             • After Disconnect or Quit, a small helper stays connected to the second account so its display isn’t removed and you can connect again. It never sends input or shows a picture. If the helper stops, your screen may flicker, and you’ll need to restart your Mac for a clean picture.
 
-            • Stop any macro in the second account before you disconnect or quit. RmacDP is what delivers its clicks and key presses.
+            • Stop any macro in the second account before you disconnect or quit. macRDP is what delivers its clicks and key presses.
 
             • Don’t sign the second account out. That can freeze your screen or leave a macOS audio service using most of a CPU core. One Mac crashed while this was happening. Restart your Mac to sign it out.
 
@@ -3745,7 +3745,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                 // It signed in after the first check, so nobody was asked yet.
                 guard displayConfiguration.isEmpty else {
                     endConnecting()
-                    status.stringValue = "\(username) signed in while RmacDP was connecting. Connect again."
+                    status.stringValue = "\(username) signed in while macRDP was connecting. Connect again."
                     return
                 }
             case .refuse(let problem):
@@ -3794,10 +3794,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             viewerDisplayConfigurations[userID] = displayConfiguration
             viewer.experimentalResolutions = displayConfiguration
             viewer.fixedResolutionProblem = { [weak self] in
-                guard let self else { return "RmacDP closed before the viewer loaded." }
+                guard let self else { return "macRDP closed before the viewer loaded." }
                 switch await self.displayDecision(username: username, userID: userID) {
                 case .proceed: return nil
-                case .attach: return "\(username) signed in while RmacDP was connecting. Connect again."
+                case .attach: return "\(username) signed in while macRDP was connecting. Connect again."
                 case .refuse(let problem): return problem
                 }
             }
@@ -3903,7 +3903,7 @@ struct ViewedSessionWatch {
 /// Keeps an account's private display alive between viewers. macOS removes it
 /// about 15 seconds after the last connection closes and only makes a new one at
 /// a fresh sign-in. The helper is one more connection that never asks for a
-/// picture. It runs on its own, so it outlives RmacDP.
+/// picture. It runs on its own, so it outlives macRDP.
 enum SessionKeeper {
     struct Held: Equatable { var pid: pid_t, displays: String }
     static let refusedStatus: Int32 = 2
@@ -3970,7 +3970,7 @@ enum SessionKeeper {
 
 /// Starts the separate tool that repairs window placement after a Screen
 /// Sharing display goes away. It isn't part of this app's own executable:
-/// macOS would take it for a running RmacDP and refuse to reopen the app.
+/// macOS would take it for a running macRDP and refuse to reopen the app.
 enum WindowPlacementRepair {
     static var tool: URL {
         Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rmacdp-window-repair")
@@ -3984,7 +3984,7 @@ enum WindowPlacementRepair {
         do {
             try process.run()
         } catch {
-            NSLog("RmacDP window repair could not start: %@", error.localizedDescription)
+            NSLog("macRDP window repair could not start: %@", error.localizedDescription)
         }
     }
 }
@@ -4017,8 +4017,8 @@ if CommandLine.arguments.dropFirst().first == "--resolution-agent" {
     let menu = NSMenu()
     let appItem = NSMenuItem()
 #if RMACDP_EXPERIMENTAL
-    let appMenu = NSMenu(title: "RmacDP")
-    appMenu.addItem(withTitle: "About RmacDP",
+    let appMenu = NSMenu(title: "macRDP")
+    appMenu.addItem(withTitle: "About macRDP",
                     action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
                     keyEquivalent: "")
     appMenu.addItem(.separator())
@@ -4031,7 +4031,7 @@ if CommandLine.arguments.dropFirst().first == "--resolution-agent" {
     disconnectAll.keyEquivalentModifierMask = [.command, .shift]
     disconnectAll.target = delegate
     appMenu.addItem(.separator())
-    appMenu.addItem(withTitle: "Quit RmacDP", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    appMenu.addItem(withTitle: "Quit macRDP", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     appItem.submenu = appMenu
     menu.addItem(appItem)
     let editItem = NSMenuItem()

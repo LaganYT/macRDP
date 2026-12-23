@@ -476,7 +476,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         var errorDescription: String? {
             switch self {
             case .missingRuntime: return "The embedded viewer requires Node.js."
-            case .missingResources: return "The embedded viewer files are missing. Rebuild RmacDP."
+            case .missingResources: return "The embedded viewer files are missing. Rebuild macRDP."
             case .failed: return "The embedded viewer could not start."
             case .relayTimeout: return "The local viewer relay didn’t start within 5 seconds. Try connecting again."
             case .relayStopped: return "The local viewer relay stopped before the desktop opened."
@@ -813,7 +813,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
             reason: "Keep remote desktop input responsive while occluded"
         )
 #endif
-        window.title = "RmacDP — \(username)"
+        window.title = "macRDP — \(username)"
         window.isReleasedWhenClosed = false
 #if RMACDP_EXPERIMENTAL
         let container = NSView(frame: window.contentRect(forFrameRect: window.frame))

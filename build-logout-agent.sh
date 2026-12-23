@@ -3,7 +3,7 @@
 # kept so that setup replaces an installed agent instead of adding another.
 #
 # The viewer packages an existing copy of this app under
-# RmacDP.app/Contents/Helpers and never rebuilds it, so the
+# macRDP.app/Contents/Helpers and never rebuilds it, so the
 # independent agent keeps its own signing identity across viewer rebuilds.
 #
 # Signing uses RMACDP_SIGN_IDENTITY, then the saved per-user identity (see

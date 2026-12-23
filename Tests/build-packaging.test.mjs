@@ -165,7 +165,7 @@ test('the viewer bundles the agent setup and leaves the independent agent alone'
     const result = run('build-experimental.sh');
     assert.equal(result.status, 0, result.stderr);
 
-    const built = path.join(copy, 'dist', 'RmacDP.app');
+    const built = path.join(copy, 'dist', 'macRDP.app');
     for (const icon of ['RmacDPDark.icns', 'RmacDPLight.icns']) {
         assert.equal(sha256(path.join(built, 'Contents', 'Resources', icon)),
                      sha256(path.join(repository, 'Sources', 'Icons', icon)));
@@ -198,7 +198,7 @@ test('a missing agent is built once and bundled', () => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(readLog(swiftcLog), /LogoutAgent\/main\.swift/);
     assert.ok(fs.existsSync(agentExecutable()));
-    assert.ok(fs.existsSync(agentExecutable(path.join(copy, 'dist', 'RmacDP.app', 'Contents', 'Helpers'))));
+    assert.ok(fs.existsSync(agentExecutable(path.join(copy, 'dist', 'macRDP.app', 'Contents', 'Helpers'))));
 });
 
 test('a stale agent stops the viewer build instead of being rebuilt', () => {
@@ -248,7 +248,7 @@ test('a saved identity is used when the environment is silent', () => {
 
 test('an invalid identity stops the build before the app is replaced', () => {
     resetLogs();
-    const built = path.join(copy, 'dist', 'RmacDP.app');
+    const built = path.join(copy, 'dist', 'macRDP.app');
     const marker = path.join(built, 'Contents', 'Resources', 'marker.txt');
     fs.mkdirSync(path.dirname(marker), { recursive: true });
     fs.writeFileSync(marker, 'previous build\n');

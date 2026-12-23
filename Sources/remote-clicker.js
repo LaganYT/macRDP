@@ -1,4 +1,4 @@
-// Remote auto-clicker for the RmacDP viewer.
+// Remote auto-clicker for the macRDP viewer.
 //
 // The controller is exported without touching the DOM so it can be tested
 // offline. The browser bootstrap below runs only when a document exists.

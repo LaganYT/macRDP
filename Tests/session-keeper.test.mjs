@@ -139,7 +139,7 @@ test('a refused password is reported apart from other failures', {timeout: 20000
     assert.ok(helpers.every(h => !existsSync(h.status)));
 });
 
-test('RmacDP starts the helper, finds it by its answer and can stop it', {timeout: 60000}, async t => {
+test('macRDP starts the helper, finds it by its answer and can stop it', {timeout: 60000}, async t => {
     const server = await fakeServer();
     const dir = mkdtempSync(joinPath(tmpdir(), 'keep-'));
     t.after(() => { server.close(); rmSync(dir, {recursive: true, force: true}); });

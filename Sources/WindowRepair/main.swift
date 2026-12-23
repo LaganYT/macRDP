@@ -11,7 +11,7 @@ import AppKit
 /// brings the picture back.
 ///
 /// Runs as a separate short-lived process because the display can outlive the
-/// viewer by 15 seconds, and RmacDP may have quit by then. Each check and repair
+/// viewer by 15 seconds, and macRDP may have quit by then. Each check and repair
 /// is a new process again: one that was connected to WindowServer before the
 /// display went away still places its own windows correctly and sees no problem.
 enum WindowPlacementRepair {
@@ -156,7 +156,7 @@ enum WindowPlacementRepair {
               wait: { Thread.sleep(forTimeInterval: $0) },
               isStuck: { status(of: checkArgument) == stuckStatus }) {
             let repaired = status(of: refreshArgument) == 0
-            NSLog("RmacDP window placement was stuck; display refresh %@", repaired ? "done" : "failed")
+            NSLog("macRDP window placement was stuck; display refresh %@", repaired ? "done" : "failed")
             return repaired
         }
         return 0

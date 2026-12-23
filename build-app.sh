@@ -9,7 +9,7 @@ source ./signing-identity.sh
 swiftc=${RMACDP_SWIFTC:-/usr/bin/swiftc}
 codesign=${RMACDP_CODESIGN:-/usr/bin/codesign}
 
-readonly app_name="RmacDP"
+readonly app_name="macRDP"
 readonly app_path="$PWD/dist/$app_name.app"
 readonly stable_app="$PWD/RmacDP.app"
 readonly stage_root="$PWD/.build-experimental"
@@ -55,7 +55,7 @@ if [[ "${1:-}" == --system-node ]]; then system_node=true; shift; fi
 
 # Hard guard: the install target must never be the stable bundle.
 [[ "$app_path" != "$stable_app" ]] || die "refusing to build over the stable app"
-[[ "$app_path" == "$PWD/dist/RmacDP.app" ]] || die "unexpected install target: $app_path"
+[[ "$app_path" == "$PWD/dist/macRDP.app" ]] || die "unexpected install target: $app_path"
 
 for f in Sources/Info.plist Sources/DesktopViewer.swift Sources/main.swift \
          Sources/WindowRepair/main.swift \

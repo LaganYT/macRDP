@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared code-signing identity resolution for RmacDP builds.
+# Shared code-signing identity resolution for macRDP builds.
 #
 # Source this file from a build script:
 #   source ./signing-identity.sh
@@ -15,7 +15,7 @@
 #   2. The saved per-user identity, when the user opted in with `save`.
 #   3. Ad-hoc signing ("-").
 #
-# A configured identity is always validated against the keychain. RmacDP never
+# A configured identity is always validated against the keychain. macRDP never
 # picks an identity by itself, so an unrelated certificate is never selected.
 
 # rmacdp_signing_config_path

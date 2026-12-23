@@ -428,7 +428,7 @@ test('the live stale test session resolves from loginwindow\'s correlated logout
     assert.equal(account('0', liveWho, '125', domain125, liveEntries, '504', cleanWindow,
                          'true', 'owner', liveLog), 'loggedOut');
     // The same case with the stale SessionInfo entry already gone: the log
-    // alone still classifies after RmacDP relaunches and the PID is gone.
+    // alone still classifies after macRDP relaunches and the PID is gone.
     assert.equal(account('0', cleanWho, '125', domain125, cleanList, '504', cleanWindow,
                          'true', 'owner', liveLog), 'loggedOut');
 });
@@ -674,7 +674,7 @@ test('main checks the account before the probe, after it, and when the page load
     }
 });
 
-test('RmacDP never signs an account out', () => {
+test('macRDP never signs an account out', () => {
     const agentSource = fs.readFileSync(new URL('../Sources/LogoutAgent/main.swift', import.meta.url), 'utf8');
     for (const source of [mainSource, viewerSource, agentSource]) {
         assert.doesNotMatch(source, /bootout|aevtrlgo|to log out|NSAppleScript|LogoutShortcut|logOutAccount/);

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Offline verification for RmacDP.
+# Offline verification for macRDP.
 #
 # Runs only local, non-destructive checks: Swift typecheck, the display-guard
 # state-transition tests, JavaScript syntax (files and inline HTML modules), the
@@ -19,7 +19,7 @@ status=0
 section() { printf '\n== %s ==\n' "$1"; }
 fail() { printf 'FAIL: %s\n' "$1"; status=1; }
 
-printf 'RmacDP offline verification\n'
+printf 'macRDP offline verification\n'
 printf 'swiftc: %s\n' "$(/usr/bin/swiftc --version 2>/dev/null | head -1)"
 printf 'node:   %s\n' "$(node --version 2>/dev/null)"
 
@@ -86,7 +86,7 @@ else
     fail 'no vendor tests found'
 fi
 
-# 5. RmacDP's own tests, when present. Every Tests/*.mjs is a test unless it is
+# 5. macRDP's own tests, when present. Every Tests/*.mjs is a test unless it is
 #    listed here as a helper: embedded-syntax.mjs is invoked by section 3 and
 #    takes file arguments, so node --test must never run it. Discovery does not
 #    depend on the file name, so relay/reconnect tests are covered whatever

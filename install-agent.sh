@@ -1,7 +1,7 @@
 #!/bin/sh
-# Install the RmacDP background agent for a second account.
+# Install the macRDP background agent for a second account.
 #
-# Run as the account that uses RmacDP:
+# Run as the account that uses macRDP:
 #   sudo bash install-agent.sh SHORT_NAME "/path/to/RmacDP Logout Agent.app"
 #
 # When macOS runs this as administrator (osascript "do shell script ... with
@@ -213,7 +213,7 @@ rmacdp_write_record() {
 rmacdp_remove_old_file() {
     [ -f "$1" ] || [ -L "$1" ] || return 0
     rm -f "$1"
-    printf 'Removed %s, which RmacDP no longer uses\n' "$1"
+    printf 'Removed %s, which macRDP no longer uses\n' "$1"
 }
 # END agent-installer-core
 
