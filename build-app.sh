@@ -59,7 +59,7 @@ if [[ "${1:-}" == --system-node ]]; then system_node=true; shift; fi
 
 for f in Sources/Info.plist Sources/DesktopViewer.swift Sources/main.swift \
          Sources/WindowRepair/main.swift \
-         Sources/remote-clicker.js Sources/viewer-relay.mjs \
+         Sources/remote-clicker.js Sources/viewer-relay.mjs Sources/session-keeper.mjs \
          install-agent.sh; do
   [[ -f "$f" ]] || die "missing source file: $f"
 done
@@ -99,6 +99,7 @@ ditto Vendor/noVNC-ARD "$stage_app/Contents/Resources/noVNC-ARD"
 rm -rf "$stage_app/Contents/Resources/noVNC-ARD/ard/tests"
 cp Sources/remote-clicker.js "$stage_app/Contents/Resources/noVNC-ARD/remote-clicker.js"
 cp Sources/viewer-relay.mjs "$stage_app/Contents/Resources/viewer-relay.mjs"
+cp Sources/session-keeper.mjs "$stage_app/Contents/Resources/session-keeper.mjs"
 
 # --- bundled agent setup -----------------------------------------------------
 # The installer is inside the app, so setup still works after the app alone is

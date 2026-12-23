@@ -14,8 +14,10 @@ RmacDP connects to Apple's built-in Screen Sharing over `127.0.0.1` using a bund
 >
 > - **Closing the viewer only hides it.** The second account stays signed in and its apps keep running.
 > - **Don't sign the second account out. Restart your Mac instead.** Signing it out can freeze your screen, or leave an audio service (`audiomxd`) using most of a CPU core until you restart. One Mac crashed and restarted while this was happening.
-> - **Your screen may flicker after you disconnect**, usually within 20 seconds. RmacDP briefly changes the display mode to fix a bug that leaves new windows stuck at the top left.
-> - **The size you choose applies at the account's first sign-in after a restart.** If the account is already signed in, macOS won't give it its own display again, and the picture mixes parts of your desktop with that account's. RmacDP warns you before it connects like this. Restart your Mac for a clean picture.
+> - **You can disconnect and connect again without restarting.** A small helper stays connected to the second account so macOS doesn't remove its display. If the helper stops, restart your Mac before you connect again. Otherwise the picture mixes parts of your desktop with that account's. RmacDP warns you before it connects like this.
+> - **Stop any macro before you disconnect or quit RmacDP.** RmacDP is what sends its clicks and key presses to the second account. After you quit, they may land on your own desktop.
+> - **Your screen may flicker if the second account's display goes away.** RmacDP briefly changes the display mode to fix a bug that leaves new windows stuck in the wrong place.
+> - **The size you choose applies at the account's first sign-in after a restart.** Connecting again keeps that size.
 
 ## Setup
 
@@ -66,8 +68,20 @@ Hold **⌘** or **⌥** and tap **Tab** to cycle through remote apps. Add **Shif
 - **Pause Video:** Stops video updates to save CPU/GPU while macro inputs keep running in the background. Pausing also switches the viewer to view-only so accidental clicks don't hit the remote screen; clicking **Resume Video** restores control.
 - **Saved password:** Your second account's password is encrypted at rest with AES-256-GCM (bound to your Mac and user account, `0600`, no Keychain popups) in `~/Library/Application Support/RmacDP Experimental/passwords.json`. Viewing or unlocking the password field requires Touch ID or your macOS login password.
 - **Close:** Closing the viewer hides it. The macro keeps running, its input still reaches the second account, and RmacDP stops the video to save CPU. Choose **Show** in the launcher to see it again. RmacDP also stops the video while other windows cover the viewer completely.
-- **Disconnect** (`⌘⇧D`): Ends the connection. The account stays signed in, but its display goes away, so a macro there may stop working. Restart your Mac before you connect to it again. Quitting RmacDP does the same and asks first.
+- **Disconnect** (`⌘⇧D`): Closes the viewer and ends its connection. The account stays signed in, and the [helper](#staying-connected) keeps its display so you can connect again. Stop any macro there first. Quitting RmacDP does the same and asks first.
 - **Close the account's apps when I close its viewer:** Off by default, in **Settings**. The background agent asks the account's apps to quit and force-closes any still open after 5 seconds. **You lose unsaved work in apps it force-closes.** The account stays signed in.
+
+## Staying connected
+
+macOS removes the second account's display about 15 seconds after its last Screen Sharing connection closes, and only makes a new one when the account signs in again. When you connect after a restart, RmacDP starts a helper that joins as one more viewer.
+
+- It keeps running after you disconnect or quit RmacDP. It uses about 50 MB of memory and almost no CPU.
+- It never sends mouse or keyboard input, and it never asks for the picture.
+- It gets the account's password from RmacDP when it starts and doesn't write it to disk.
+- It ends when the second account signs out or your Mac restarts. It also ends if RmacDP disconnects to protect your built-in display.
+- It doesn't run when you type the password in the viewer instead of the launcher.
+
+While the helper runs, macOS still shows the second account as being viewed.
 
 ## Background agent
 
@@ -109,7 +123,7 @@ sudo rm -f "/Users/SHORT_NAME/Library/LaunchAgents/local.rmacdp.logout-agent.pli
 - **Memory pressure:** If macOS hits critical memory pressure, RmacDP disconnects viewers automatically to keep your Mac responsive.
 - **Screen frozen after the second account signed out:** Wait a minute. macOS stopped sending frames to the built-in display, and RmacDP tries to bring them back with a brief mode change. If that doesn't work, hold the power button to restart. Turning the display off and on doesn't help. To avoid this, restart your Mac instead of signing the account out, and check that the launcher says **Agent Ready**.
 - **High CPU use by `audiomxd` or `launchd` after the second account signed out:** macOS still lists that account as the one using the screen, so its audio service keeps retrying a closed session. Restart your Mac to clear it. Restarting the audio service doesn't help. To avoid it, restart your Mac instead of signing the account out.
-- **Windows stuck at the top left after disconnect:** macOS removed the Screen Sharing display and left your account's display configuration out of date. RmacDP checks for this for 45 seconds after you disconnect and fixes it with a brief mode change, which can flicker. If windows are still stuck, pick another resolution in **System Settings → Displays** and switch back. You don't need to restart.
+- **Windows stuck in the wrong place after disconnect:** macOS removed the Screen Sharing display and left your account's display configuration out of date. RmacDP checks for this for 45 seconds after you disconnect and fixes it with a brief mode change, which can flicker. If windows are still stuck, pick another resolution in **System Settings → Displays** and switch back. You don't need to restart.
 - **Natro Macro note:** Natro Macro is Windows/AutoHotkey-only — use a macOS-compatible macro inside the second desktop.
 
 ## Development & tests

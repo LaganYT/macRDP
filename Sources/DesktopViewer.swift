@@ -6,12 +6,11 @@ import OSLog
 #if RMACDP_EXPERIMENTAL
 // BEGIN experimental-display-request
 /// Pure validation and launch-query construction for the experimental virtual
-/// displays. It depends on Foundation only, so the offline Swift test can
+/// display. It depends on Foundation only, so the offline Swift test can
 /// compile this marked block on its own.
 enum ExperimentalDisplayRequest {
     /// The exact display requests the experimental path accepts. An entry is
-    /// "WIDTHxHEIGHT@N", where N is the 1-based display number; only 1x scale
-    /// is supported.
+    /// "WIDTHxHEIGHT@1"; only 1x scale is supported.
     static let supportedSizes: Set<String> = [
         "1280x720@1", "1366x768@1", "1600x900@1", "1920x1080@1",
     ]
@@ -23,17 +22,16 @@ enum ExperimentalDisplayRequest {
         var errorDescription: String? {
             switch self {
             case .unsupported(let requested):
-                return "The virtual display request “\(requested.joined(separator: ", "))” is not supported. Choose Automatic, or one or two of 1280x720, 1366x768, 1600x900 or 1920x1080."
+                return "The virtual display request “\(requested.joined(separator: ", "))” is not supported. Choose Automatic, or one of 1280x720, 1366x768, 1600x900 or 1920x1080."
             }
         }
     }
 
     /// Validates what main.swift built. Empty means automatic sizing; anything
-    /// else must be one or two supported entries. An unsupported entry rejects
-    /// the whole request instead of applying half of it.
+    /// else must be one supported entry.
     static func validate(_ requested: [String]) throws -> [String]? {
         guard !requested.isEmpty else { return nil }
-        guard requested.count <= 2,
+        guard requested.count == 1,
               requested.allSatisfy({ supportedSizes.contains($0) }) else {
             throw ValidationError.unsupported(requested)
         }
@@ -41,24 +39,15 @@ enum ExperimentalDisplayRequest {
     }
 
     /// Appends the display query to the standard viewer query. An automatic
-    /// request leaves it untouched; a second display also marks the page as
-    /// dual so it installs the display-report handler.
+    /// request leaves it untouched.
     static func queryItems(base: [URLQueryItem], request: [String]?) -> [URLQueryItem] {
         var items = base
         guard let request, let first = request.first else { return items }
         items.append(URLQueryItem(name: "ardResolution", value: first))
-        if request.count == 2 {
-            items.append(URLQueryItem(name: "ardSecondDisplay", value: request[1]))
-            items.append(URLQueryItem(name: "rmacdpDual", value: "1"))
-        }
         return items
     }
 
-    static func isDual(_ request: [String]?) -> Bool {
-        request?.count == 2
-    }
-
-    /// The pixel size of a single fixed request, or nil for automatic or dual.
+    /// The pixel size of a single fixed request, or nil for automatic.
     /// Used to decide whether the fixed-resolution guards apply.
     static func singleFixedSize(_ request: [String]?) -> (width: Int, height: Int)? {
         guard let request, request.count == 1 else { return nil }
@@ -87,8 +76,7 @@ enum LaunchQualityDefault {
     static let reduced = "thousands"
 
     /// The initial ardQuality value for a validated display request. An empty
-    /// request is automatic sizing, and two entries are a dual request; both
-    /// keep the standard default.
+    /// request is automatic sizing and keeps the standard default.
     static func quality(for request: [String]?) -> String {
         guard let size = ExperimentalDisplayRequest.singleFixedSize(request),
               size.width == 1920, size.height == 1080 else { return standard }
@@ -255,14 +243,12 @@ enum PauseVideoTitlebar {
         return requested ? .paused : .resumed
     }
 
-    /// Whether every proof this session needs is in: a first frame, the
-    /// second display in dual mode, and the requested size in fixed mode.
+    /// Whether every proof this session needs is in: a first frame,
+    /// and the requested size in fixed mode.
     /// Pause stays unavailable until then, so it can never suspend a
     /// verification deadline indefinitely.
-    static func proofsComplete(frameSeen: Bool, dualMode: Bool, dualVerified: Bool,
-                               fixedMode: Bool, fixedVerified: Bool) -> Bool {
+    static func proofsComplete(frameSeen: Bool, fixedMode: Bool, fixedVerified: Bool) -> Bool {
         guard frameSeen else { return false }
-        if dualMode && !dualVerified { return false }
         if fixedMode && !fixedVerified { return false }
         return true
     }
@@ -272,12 +258,10 @@ enum PauseVideoTitlebar {
     /// connection dropped is reset before this runs, so it never offers a
     /// resume into nothing.
     static func buttonEnabled(stopped: Bool, connectionUp: Bool, paused: Bool,
-                              frameSeen: Bool, dualMode: Bool, dualVerified: Bool,
-                              fixedMode: Bool, fixedVerified: Bool) -> Bool {
+                              frameSeen: Bool, fixedMode: Bool, fixedVerified: Bool) -> Bool {
         guard !stopped, connectionUp else { return false }
         if paused { return true }
-        return proofsComplete(frameSeen: frameSeen, dualMode: dualMode,
-                              dualVerified: dualVerified, fixedMode: fixedMode,
+        return proofsComplete(frameSeen: frameSeen, fixedMode: fixedMode,
                               fixedVerified: fixedVerified)
     }
 }
@@ -359,7 +343,7 @@ enum WebKitSuspensionMitigation {
 
 #if RMACDP_EXPERIMENTAL
 /// Routes the fixed-resolution observer's messages back to its viewer.
-/// Kept as a separate handler so the existing framebuffer/dual message path
+/// Kept as a separate handler so the existing framebuffer message path
 /// (and its offline deadline tests) is untouched.
 private final class FixedResolutionReporter: NSObject, WKScriptMessageHandler {
     weak var owner: DesktopViewer?
@@ -535,11 +519,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     private static let maxResponseBytes = 32
     private static let maxDiagnostics = 8
 #if RMACDP_EXPERIMENTAL
-    private static let dualMessageName = "dualDisplays"
-    /// Longest wait, after the remote desktop connects, for both a real first
-    /// frame and the second display. It is independent of the first-frame
-    /// deadline: a frame alone never cancels it.
-    private static let dualDisplayTimeout: TimeInterval = 20
     private static let fixedMessageName = "fixedResolution"
     /// Longest wait for a fresh frame at the requested single fixed size.
     /// Exceeding it is an explicit failure, never a silent fallback.
@@ -679,16 +658,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     private var stderrBytes = 0
     private var diagnostics: [String] = []
 #if RMACDP_EXPERIMENTAL
-    private var dualMode = false
-    private var dualHandlerInstalled = false
-    private var dualVerified = false {
-        didSet { if dualVerified != oldValue { updatePauseVideoButton() } }
-    }
-    private var dualDeadline: DispatchWorkItem?
-    private var dualRecheck: DispatchWorkItem?
-    /// Bumped on every arm/cancel so a timer that already fired can never
-    /// clear or judge a newer deadline.
-    private var dualDeadlineGeneration = 0
     private var remotePixelSize: (width: Int, height: Int)?
     private var fixedMode = false
     private var fixedExpectedSize: (width: Int, height: Int)?
@@ -715,8 +684,8 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     var onFailure: ((String) -> Void)?
 #if RMACDP_EXPERIMENTAL
     /// Experimental display requests, set by main before `start`. Empty keeps
-    /// automatic sizing; one entry asks for that display; two entries ask for
-    /// a second display. Each entry must be one of the supported sizes.
+    /// automatic sizing; one entry asks for that display and must be one of the
+    /// supported sizes.
     var experimentalResolutions: [String] = []
     /// The request validated once in `start`. nil means automatic sizing.
     private var experimentalRequest: [String]?
@@ -1217,7 +1186,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         address.queryItems = queryItems
         guard let url = address.url else { return false }
 #if RMACDP_EXPERIMENTAL
-        configureDualMode(ExperimentalDisplayRequest.isDual(experimentalRequest))
         configureFixedMode(ExperimentalDisplayRequest.singleFixedSize(experimentalRequest))
         // Last-moment recheck, immediately before the page loads. The probe
         // and relay startup can take seconds; if the console owner or the
@@ -1350,14 +1318,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         connectionPhase = phase
         waitingForUser = dialog
         connectionEpoch += 1
-#if RMACDP_EXPERIMENTAL
-        // Only a live connection can verify a second display. Leaving the
-        // connected phase clears earlier evidence so a stale report cannot
-        // verify the next session.
-        if phase != .connected {
-            resetDualVerification()
-        }
-#endif
         if phase == .connecting && !dialog {
             armConnectingDeadline()
         } else {
@@ -1384,122 +1344,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     }
 
 #if RMACDP_EXPERIMENTAL
-    /// Installs the dual-display report handler. The page posts
-    /// `{valid, count}` from the main frame; the handler is removed at stop.
-    private func configureDualMode(_ enabled: Bool) {
-        dualMode = enabled
-        guard enabled, !dualHandlerInstalled else { return }
-        webView.configuration.userContentController.add(self, name: Self.dualMessageName)
-        dualHandlerInstalled = true
-    }
-
-    /// Consumes one `{valid, count}` report. A report that arrives before the
-    /// connected message is kept for that connection; a disconnect clears it,
-    /// so evidence from an earlier session can never verify a later one.
-    private func handleDualDisplays(_ body: Any) {
-        guard dualMode, let body = body as? [String: Any] else { return }
-        let valid = (body["valid"] as? NSNumber)?.boolValue
-            ?? (body["valid"] as? Bool) ?? false
-        let count = (body["count"] as? NSNumber)?.intValue
-            ?? (body["count"] as? Int) ?? 0
-        // Positive proof only: the page's list must be authoritative and hold
-        // exactly the two displays the request asked for. A valid report with
-        // one display (or more than two) is not the requested layout.
-        dualVerified = valid && count == 2
-        dualCheckpoint()
-    }
-
-    /// Re-evaluates the dual state after a report, a frame, or a connection
-    /// change. Success needs both proofs; anything less keeps the independent
-    /// deadline armed, and a loss after success arms a fresh one.
-    private func dualCheckpoint() {
-        guard dualMode, connectionUp else { return }
-        if dualVerified && frameSeen {
-            cancelDualDeadline()
-            logger.notice("Dual display verified")
-        } else if dualDeadline == nil {
-            armDualDeadline()
-        }
-        refreshDualSubtitle()
-    }
-
-    /// The dual deadline starts when the connection comes up and is never
-    /// cancelled by a frame, unlike the first-frame deadline.
-    private func armDualDeadline() {
-        guard dualMode, connectionUp else { return }
-        cancelDualDeadline()
-        dualDeadlineGeneration += 1
-        let generation = dualDeadlineGeneration
-        let epoch = connectionEpoch
-        let deadline = DispatchWorkItem { [weak self] in
-            guard let self, !self.stopped,
-                  self.dualDeadlineGeneration == generation else { return }
-            self.dualDeadline = nil
-            guard self.connectionUp else { return }
-            guard self.connectionEpoch == epoch else {
-                // A newer phase superseded this timer; judge the new one.
-                self.dualCheckpoint()
-                return
-            }
-            guard self.dualVerified && self.frameSeen else {
-                // A report or frame may already be queued on the main queue
-                // behind this timer; recheck briefly before failing.
-                let recheck = DispatchWorkItem { [weak self] in
-                    guard let self, !self.stopped,
-                          self.dualDeadlineGeneration == generation,
-                          self.connectionUp, self.connectionEpoch == epoch else { return }
-                    guard self.dualVerified && self.frameSeen else {
-                        self.abort("dual-display-timeout", message: self.dualTimeoutMessage)
-                        return
-                    }
-                    self.refreshDualSubtitle()
-                }
-                self.dualRecheck = recheck
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.firstFrameRecheckDelay,
-                                              execute: recheck)
-                return
-            }
-            self.refreshDualSubtitle()
-        }
-        dualDeadline = deadline
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.dualDisplayTimeout, execute: deadline)
-    }
-
-    private func cancelDualDeadline() {
-        dualDeadlineGeneration += 1
-        dualDeadline?.cancel()
-        dualDeadline = nil
-        dualRecheck?.cancel()
-        dualRecheck = nil
-    }
-
-    private func resetDualVerification() {
-        guard dualMode else { return }
-        dualVerified = false
-        cancelDualDeadline()
-        refreshDualSubtitle()
-    }
-
-    private var dualTimeoutMessage: String {
-        if !frameSeen && !dualVerified {
-            return "The remote desktop connected but no picture arrived and the second display did not appear. Disconnect and reconnect."
-        }
-        if !frameSeen {
-            return "The remote desktop connected but no picture arrived. Disconnect and reconnect."
-        }
-        return "The second display was not detected. Disconnect and reconnect, or choose a single display."
-    }
-
-    private func refreshDualSubtitle() {
-        guard dualMode, let size = remotePixelSize else { return }
-        window.subtitle = dualSubtitle(for: "\(size.width) × \(size.height)")
-    }
-
-    private func dualSubtitle(for title: String) -> String {
-        guard dualMode, dualVerified, frameSeen else { return "Remote display \(title)" }
-        return "Remote display \(title) · second display verified"
-    }
-
     /// Installs the fixed-size report handler for a single explicit request.
     /// The observer posts the same payload it sends for the first frame, so a
     /// report can never outlive the connection it describes.
@@ -1591,12 +1435,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, !stopped else { return }
-#if RMACDP_EXPERIMENTAL
-        if message.name == Self.dualMessageName {
-            handleDualDisplays(message.body)
-            return
-        }
-#endif
         guard message.name == Self.messageName,
               let body = message.body as? [String: Any] else { return }
         let connected = (body["connected"] as? NSNumber)?.boolValue
@@ -1614,9 +1452,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
             connectionUp = false
             frameSeen = false
             cancelFirstFrameDeadline()
-#if RMACDP_EXPERIMENTAL
-            resetDualVerification()
-#endif
             return
         }
         // A zero dimension is a layout placeholder, so it can never prove
@@ -1631,26 +1466,16 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
             } else {
                 armFirstFrameDeadline()
             }
-#if RMACDP_EXPERIMENTAL
-            dualCheckpoint()
-#endif
         } else if drewFrame && !frameSeen {
             frameSeen = true
             cancelFirstFrameDeadline()
-#if RMACDP_EXPERIMENTAL
-            dualCheckpoint()
-#endif
         }
         guard hasSize else { return }
 #if RMACDP_EXPERIMENTAL
         remotePixelSize = (width, height)
 #endif
         let title = "\(width) × \(height)"
-#if RMACDP_EXPERIMENTAL
-        window.subtitle = dualSubtitle(for: title)
-#else
         window.subtitle = "Remote display \(title)"
-#endif
         logger.notice("Remote framebuffer \(title, privacy: .public)")
     }
 
@@ -1669,8 +1494,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
     /// false when there is no working session to keep.
     func hide() -> Bool {
         guard !stopped, connectionUp, PauseVideoTitlebar.proofsComplete(
-            frameSeen: frameSeen, dualMode: dualMode, dualVerified: dualVerified,
-            fixedMode: fixedMode, fixedVerified: fixedVerified) else { return false }
+            frameSeen: frameSeen, fixedMode: fixedMode, fixedVerified: fixedVerified) else { return false }
         isHidden = true
         window.orderOut(nil)
         onFocusChanged?(false)
@@ -1699,8 +1523,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         // Never pause before the first picture and the display size are proven.
         if covered {
             guard connectionUp, PauseVideoTitlebar.proofsComplete(
-                frameSeen: frameSeen, dualMode: dualMode, dualVerified: dualVerified,
-                fixedMode: fixedMode, fixedVerified: fixedVerified) else { return }
+                frameSeen: frameSeen, fixedMode: fixedMode, fixedVerified: fixedVerified) else { return }
         }
         pictureCovered = covered
         webView.evaluateJavaScript(
@@ -1936,8 +1759,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         guard let button = pauseVideoButton else { return }
         button.isEnabled = PauseVideoTitlebar.buttonEnabled(
             stopped: stopped, connectionUp: connectionUp, paused: manualVideoPaused,
-            frameSeen: frameSeen, dualMode: dualMode, dualVerified: dualVerified,
-            fixedMode: fixedMode, fixedVerified: fixedVerified)
+            frameSeen: frameSeen, fixedMode: fixedMode, fixedVerified: fixedVerified)
         applyPauseVideoButtonContent(button, paused: manualVideoPaused)
 
         pasteClipboardButton?.isEnabled = !stopped && connectionUp && !manualVideoPaused && !inputLocked
@@ -1962,8 +1784,7 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         // still be invoked directly; Pause must never suspend verification.
         if !manualVideoPaused {
             guard PauseVideoTitlebar.proofsComplete(
-                frameSeen: frameSeen, dualMode: dualMode, dualVerified: dualVerified,
-                fixedMode: fixedMode, fixedVerified: fixedVerified) else { return }
+                frameSeen: frameSeen, fixedMode: fixedMode, fixedVerified: fixedVerified) else { return }
         }
         let wantPaused = !manualVideoPaused
         pauseToggleGeneration += 1
@@ -1988,7 +1809,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
                 )
                 if !wantPaused {
                     if self.connectionUp && !self.frameSeen { self.armFirstFrameDeadline() }
-                    self.dualCheckpoint()
                     if self.fixedMode && self.connectionUp && !self.fixedVerified {
                         self.armFixedDeadline()
                     }
@@ -2101,11 +1921,6 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
         if let latencyActivity {
             ProcessInfo.processInfo.endActivity(latencyActivity)
             self.latencyActivity = nil
-        }
-        cancelDualDeadline()
-        if dualHandlerInstalled {
-            webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.dualMessageName)
-            dualHandlerInstalled = false
         }
         cancelFixedDeadline()
         if fixedHandlerInstalled {

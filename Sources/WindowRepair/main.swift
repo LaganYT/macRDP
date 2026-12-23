@@ -89,7 +89,16 @@ enum WindowPlacementRepair {
                                               CGWindowID(window.windowNumber)) as? [[String: Any]]
         guard let bounds = list?.first?[kCGWindowBounds as String] as? NSDictionary,
               let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
-        return frame.origin == .zero
+        return isMisplaced(frame.origin, requested: window.frame.origin, height: window.frame.height,
+                           screenHeight: screen.frame.height)
+    }
+
+    /// Stuck windows usually sit at the top left, but can be stuck elsewhere.
+    /// AppKit measures up from the bottom, WindowServer down from the top.
+    static func isMisplaced(_ actual: CGPoint, requested: CGPoint, height: CGFloat,
+                            screenHeight: CGFloat) -> Bool {
+        let expected = CGPoint(x: requested.x, y: screenHeight - requested.y - height)
+        return abs(actual.x - expected.x) > 2 || abs(actual.y - expected.y) > 2
     }
 
     /// Changes the mode for this process only, so macOS restores it even if the

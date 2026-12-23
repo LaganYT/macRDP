@@ -504,8 +504,8 @@ test('only a fully proven console session and logged-out target proceeds', () =>
 test('a signed-in target is attached to, which never sends a size', () => {
     assert.equal(guard('decide', 'onConsole', 'currentUser', 'false', 'loggedIn'), 'attach');
     const open = functionSlice(mainSource, 'private func openViewer(username: String)');
-    assert.match(open, /case \.attach:\s*let connectAnyway = acceptMixedPicture\(username\)[\s\S]*?guard connectAnyway else \{\s*endConnecting\(\)[\s\S]*?return\s*\}\s*pendingDisplayConfiguration = \[\]/,
-                 'a mixed picture needs a yes first');
+    assert.match(open, /case \.attach:\s*let connectAnyway = isKept\(userID\) \|\| acceptMixedPicture\(username\)[\s\S]*?guard connectAnyway else \{\s*endConnecting\(\)[\s\S]*?return\s*\}\s*pendingDisplayConfiguration = \[\]/,
+                 'a mixed picture needs a yes first, unless the helper kept the display');
     const finish = functionSlice(mainSource, 'private func finishProbe');
     assert.match(finish, /case \.attach:[^}]*guard displayConfiguration\.isEmpty else \{\s*endConnecting\(\)/,
                  'a sign-in after the first check must not skip the warning');
@@ -544,10 +544,6 @@ test('only a single @1 request counts as a fixed size', () => {
 test('a single fixed request adds exactly one ardResolution item', () => {
     const items = lock('query', '1920x1080@1').split('\n');
     assert.deepEqual(items, ['ardResolution=1920x1080@1']);
-    const dual = lock('query', '1280x720@1', '1920x1080@1').split('\n');
-    assert.ok(dual.includes('ardResolution=1280x720@1'));
-    assert.ok(dual.includes('ardSecondDisplay=1920x1080@1'));
-    assert.ok(dual.includes('rmacdpDual=1'));
 });
 
 // ---------------------------------------------------------------------------

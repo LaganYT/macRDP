@@ -1,4 +1,4 @@
-// Offline tests for the dual-display and first-frame deadlines.
+// Offline tests for the first-frame deadline.
 //
 // The deadline/epoch methods are extracted by declaration out of
 // Sources/DesktopViewer.swift, transplanted into a Foundation-only harness
@@ -125,7 +125,7 @@ function port(source) {
     return ported;
 }
 
-// All methods that carry the deadline, epoch, and dual-verification state.
+// All methods that carry the deadline and epoch state.
 const DECLARATIONS = [
     'private enum ConnectionPhase',
     'private func armFirstFrameDeadline',
@@ -133,14 +133,6 @@ const DECLARATIONS = [
     'private func apply(phase: ConnectionPhase',
     'private func armConnectingDeadline',
     'private func cancelConnectingDeadline',
-    'private func handleDualDisplays',
-    'private func dualCheckpoint',
-    'private func armDualDeadline',
-    'private func cancelDualDeadline',
-    'private func resetDualVerification',
-    'private var dualTimeoutMessage',
-    'private func refreshDualSubtitle',
-    'private func dualSubtitle',
     'func userContentController(_ userContentController: WKUserContentController',
 ];
 
@@ -241,11 +233,9 @@ final class FakeScheduler {
 final class ViewerHarness {
     // Production constants, same names and values as DesktopViewer.
     static let messageName = "framebuffer"
-    static let dualMessageName = "dualDisplays"
     static let firstFrameTimeout: TimeInterval = 20
     static let firstFrameRecheckDelay: TimeInterval = 0.5
     static let connectingTimeout: TimeInterval = 20
-    static let dualDisplayTimeout: TimeInterval = 20
 
     let scheduler = FakeScheduler()
     let window = FakeWindow()
@@ -263,11 +253,6 @@ final class ViewerHarness {
     var connectionEpoch = 0
     var connectionUp = false
     var frameSeen = false
-    var dualMode = false
-    var dualVerified = false
-    var dualDeadline: FakeWorkItem?
-    var dualRecheck: FakeWorkItem?
-    var dualDeadlineGeneration = 0
     var remotePixelSize: (width: Int, height: Int)?
 
     func schedule(after delay: TimeInterval, execute item: FakeWorkItem) {
@@ -282,7 +267,6 @@ final class ViewerHarness {
         stopped = true
         cancelFirstFrameDeadline()
         cancelConnectingDeadline()
-        cancelDualDeadline()
     }
 
     func deliver(connected: Bool, frame: Bool, width: Int, height: Int,
@@ -292,10 +276,6 @@ final class ViewerHarness {
         message.body = ["connected": connected, "frame": frame, "width": width,
                         "height": height, "phase": phase, "dialog": dialog]
         userContentController(WKUserContentController(), didReceive: message)
-    }
-
-    func deliverReport(valid: Bool, count: Int) {
-        handleDualDisplays(["valid": valid, "count": count] as [String: Any])
     }
 
     private func refreshSessionProgress() {} // AppKit is covered by session-progress.test.mjs
@@ -311,10 +291,6 @@ final class ViewerHarness {
                 .map(String.init)
             guard let command = parts.first else { continue }
             switch command {
-            case "single":
-                dualMode = false
-            case "dual":
-                dualMode = true
             case "connect":
                 deliver(connected: true, frame: false, width: 1920, height: 1080,
                         phase: "connected", dialog: false)
@@ -334,9 +310,6 @@ final class ViewerHarness {
                 openDialog()
             case "dialog-close":
                 closeDialog()
-            case "report":
-                deliverReport(valid: parts.count > 1 && parts[1] == "true",
-                              count: parts.count > 2 ? Int(parts[2]) ?? 0 : 0)
             case "advance":
                 scheduler.advance(by: parts.count > 1 ? Double(parts[1]) ?? 0 : 0)
             case "stop":
@@ -344,7 +317,6 @@ final class ViewerHarness {
                 stopped = true
                 cancelFirstFrameDeadline()
                 cancelConnectingDeadline()
-                cancelDualDeadline()
             default:
                 FileHandle.standardError.write(Data(("unknown command: " + command + "\\n").utf8))
                 exit(64)
@@ -357,9 +329,7 @@ final class ViewerHarness {
         print("state:stopped=" + (stopped ? "1" : "0")
               + ",connectionUp=" + (connectionUp ? "1" : "0")
               + ",frameSeen=" + (frameSeen ? "1" : "0")
-              + ",dualVerified=" + (dualVerified ? "1" : "0")
               + ",epoch=" + String(connectionEpoch)
-              + ",generation=" + String(dualDeadlineGeneration)
               + ",pending=" + String(scheduler.pendingCount))
     }
 
@@ -378,9 +348,9 @@ let temporaryDirectory;
 let harness;
 
 before(() => {
-    temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'rmacdp-dual-deadline-'));
+    temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'rmacdp-first-frame-'));
     const sourcePath = path.join(temporaryDirectory, 'DeadlineHarness.swift');
-    harness = path.join(temporaryDirectory, 'dual-deadline-harness');
+    harness = path.join(temporaryDirectory, 'deadline-harness');
     fs.writeFileSync(sourcePath, harnessSource);
     const compiled = spawnSync(
         SWIFTC, ['-D', 'RMACDP_EXPERIMENTAL', '-parse-as-library', sourcePath, '-o', harness],
@@ -417,26 +387,11 @@ function expectNoAbort(script) {
 }
 
 // ---------------------------------------------------------------------------
-// Displays reported and first frame
+// First frame
 // ---------------------------------------------------------------------------
 
-test('zero or one display report never verifies the second display', () => {
-    for (const script of [
-        'dual,connect-frame,report:true:0,advance:20.5',
-        'dual,connect-frame,report:true:1,advance:20.5',
-        'dual,connect-frame,report:false:2,advance:20.5',
-    ]) {
-        const { aborts, state } = run(script);
-        assert.equal(state.dualVerified, '0', script);
-        assert.equal(aborts.length, 1, script);
-        assert.equal(aborts[0].diagnostic, 'dual-display-timeout', script);
-        assert.equal(aborts[0].time, 20.5, script);
-        assert.match(aborts[0].message, /second display was not detected/, script);
-    }
-});
-
 test('a connected session with no frame times out on the first-frame deadline', () => {
-    const { aborts } = run('single,connect,advance:20.5');
+    const { aborts } = run('connect,advance:20.5');
     assert.deepEqual(aborts, [{
         time: 20.5,
         diagnostic: 'first-frame-timeout',
@@ -445,140 +400,56 @@ test('a connected session with no frame times out on the first-frame deadline', 
 });
 
 test('a zero-size frame cannot prove a picture', () => {
-    const { aborts } = run('single,connect-zero,advance:20.5');
+    const { aborts } = run('connect-zero,advance:20.5');
     assert.equal(aborts.length, 1);
     assert.equal(aborts[0].diagnostic, 'first-frame-timeout');
     assert.equal(aborts[0].time, 20.5);
 });
 
 test('a real frame cancels the first-frame deadline', () => {
-    const state = expectNoAbort('single,connect-frame,advance:60');
+    const state = expectNoAbort('connect-frame,advance:60');
     assert.equal(state.frameSeen, '1');
 });
 
-test('the first-frame deadline is not satisfied by a dual report', () => {
-    const { aborts } = run('dual,connect,report:true:2,advance:20.5');
-    assert.equal(aborts.length, 1);
-    assert.equal(aborts[0].diagnostic, 'first-frame-timeout');
-});
-
-test('the dual deadline is not satisfied by a frame', () => {
-    const { aborts } = run('dual,connect-frame,advance:20.5');
-    assert.equal(aborts.length, 1);
-    assert.equal(aborts[0].diagnostic, 'dual-display-timeout');
-});
-
-test('both proofs missing fails on the first-frame deadline', () => {
-    const { aborts } = run('dual,connect,advance:20.5');
-    assert.equal(aborts.length, 1);
-    assert.equal(aborts[0].diagnostic, 'first-frame-timeout');
-});
-
-// ---------------------------------------------------------------------------
-// Both positive proofs, in either order
-// ---------------------------------------------------------------------------
-
-test('frame then report verifies the dual display', () => {
-    const state = expectNoAbort('dual,connect-frame,report:true:2,advance:60');
-    assert.equal(state.dualVerified, '1');
+test('a late frame during the recheck still counts', () => {
+    const state = expectNoAbort('connect,advance:20,frame,advance:1');
     assert.equal(state.frameSeen, '1');
 });
 
-test('report then frame verifies the dual display', () => {
-    const state = expectNoAbort('dual,connect,report:true:2,frame,advance:60');
-    assert.equal(state.dualVerified, '1');
-    assert.equal(state.frameSeen, '1');
-});
-
-test('a report that races the connected message is kept for it', () => {
-    const state = expectNoAbort('dual,report:true:2,connect-frame,advance:60');
-    assert.equal(state.dualVerified, '1');
-});
-
 // ---------------------------------------------------------------------------
-// Late proof during the recheck window
+// Stale epoch
 // ---------------------------------------------------------------------------
 
-test('a late valid report during the dual recheck still verifies', () => {
-    const state = expectNoAbort('dual,connect-frame,advance:20,report:true:2,advance:1');
-    assert.equal(state.dualVerified, '1');
-});
-
-test('a late frame during the dual recheck still verifies', () => {
-    const state = expectNoAbort('dual,connect,report:true:2,advance:20,frame,advance:1');
-    assert.equal(state.frameSeen, '1');
-    assert.equal(state.dualVerified, '1');
-});
-
-// ---------------------------------------------------------------------------
-// Stale epoch and generation
-// ---------------------------------------------------------------------------
-
-test('a dialog change makes the old deadline judge the new epoch', () => {
-    // The 20s deadline armed at t=0 fires at t=20 with a stale epoch. It must
-    // re-arm for the new epoch (t=40) instead of failing at t=20.5.
-    const { aborts } = run('dual,connect-frame,advance:10,dialog-open,advance:30.5');
-    assert.equal(aborts.length, 1);
-    assert.equal(aborts[0].time, 40.5);
-    assert.equal(aborts[0].diagnostic, 'dual-display-timeout');
-});
-
-test('a report after the dialog change verifies the new epoch', () => {
-    const state = expectNoAbort(
-        'dual,connect-frame,advance:10,dialog-open,advance:10.5,report:true:2,advance:60');
-    assert.equal(state.dualVerified, '1');
-});
-
-test('a superseded deadline cannot abort a re-verified session', () => {
-    const state = expectNoAbort(
-        'dual,connect-frame,report:true:2,report:true:1,report:true:2,advance:60');
-    assert.equal(state.dualVerified, '1');
+test('a dialog change silences the deadline armed before it', () => {
+    // The person may be busy with the dialog; the fixed-size check has its
+    // own deadline.
+    expectNoAbort('connect,advance:10,dialog-open,advance:60');
 });
 
 test('reconnect starts a new epoch so the old deadline cannot fail it', () => {
-    const { aborts } = run('dual,connect-frame,advance:10,disconnect,connect-frame,advance:60');
+    const { aborts } = run('connect,advance:10,disconnect,connect,advance:60');
     assert.equal(aborts.length, 1);
     assert.equal(aborts[0].time, 30.5, 'the deadline from before the reconnect must be inert');
-    assert.equal(aborts[0].diagnostic, 'dual-display-timeout');
 });
 
-test('a disconnect requires both proofs again', () => {
-    const { aborts } = run(
-        'dual,connect-frame,report:true:2,disconnect,connect-frame,advance:60');
+test('a disconnect requires a frame again', () => {
+    const { aborts } = run('connect-frame,disconnect,connect,advance:60');
     assert.equal(aborts.length, 1);
     assert.equal(aborts[0].time, 20.5);
-    assert.equal(aborts[0].diagnostic, 'dual-display-timeout');
 });
 
 // ---------------------------------------------------------------------------
 // Teardown
 // ---------------------------------------------------------------------------
 
-test('teardown silences armed deadlines', () => {
-    const { aborts, state } = run('dual,connect,advance:19,stop,advance:60');
+test('teardown silences an armed deadline', () => {
+    const { aborts, state } = run('connect,advance:19,stop,advance:60');
     assert.deepEqual(aborts, []);
     assert.equal(state.stopped, '1');
 });
 
-test('teardown silences rechecks already queued', () => {
-    // At t=20 both deadlines have fired and queued their 0.5s rechecks.
-    const { aborts } = run('dual,connect,advance:20,stop,advance:1');
+test('teardown silences a recheck already queued', () => {
+    // At t=20 the deadline has fired and queued its 0.5s recheck.
+    const { aborts } = run('connect,advance:20,stop,advance:1');
     assert.deepEqual(aborts, []);
-});
-
-// ---------------------------------------------------------------------------
-// Verified then lost
-// ---------------------------------------------------------------------------
-
-test('losing a verified display arms a fresh deadline and fails', () => {
-    const { aborts } = run('dual,connect-frame,report:true:2,report:true:1,advance:20.5');
-    assert.equal(aborts.length, 1);
-    assert.equal(aborts[0].diagnostic, 'dual-display-timeout');
-    assert.match(aborts[0].message, /second display was not detected/);
-});
-
-test('regaining the lost display before the fresh deadline avoids failure', () => {
-    const state = expectNoAbort(
-        'dual,connect-frame,report:true:2,report:true:1,advance:10,report:true:2,advance:60');
-    assert.equal(state.dualVerified, '1');
 });

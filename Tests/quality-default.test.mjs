@@ -12,7 +12,7 @@
 //
 // What is covered:
 //   * only a single fixed 1920x1080@1 request selects thousands;
-//   * automatic, dual, other sizes, other scales and malformed requests keep
+//   * automatic, other sizes, other scales and malformed requests keep
 //     the adaptive default;
 //   * the launch query replaces ardQuality in place (order kept, no duplicate,
 //     every other parameter untouched);
@@ -126,18 +126,16 @@ test('only a single fixed 1920x1080@1 request starts at thousands', () => {
     }
 });
 
-test('automatic and dual requests keep the adaptive default', () => {
+test('automatic requests keep the adaptive default', () => {
     assert.equal(run('quality-nil'), 'adaptive');
     assert.equal(quality(), 'adaptive');
-    assert.equal(quality('1920x1080@1', '1280x720@1'), 'adaptive');
-    assert.equal(quality('1280x720@1', '1920x1080@1'), 'adaptive');
 });
 
 test('a non-1x, malformed or oversized request never selects thousands', () => {
     assert.equal(quality('1920x1080@2'), 'adaptive');
     assert.equal(quality('1920x1080'), 'adaptive');
     assert.equal(quality('3840x2160@1'), 'adaptive');
-    assert.equal(quality('1920x1080@1', '1920x1080@1', '1920x1080@1'), 'adaptive');
+    assert.equal(quality('1920x1080@1', '1920x1080@1'), 'adaptive');
 });
 
 // ---------------------------------------------------------------------------
@@ -153,7 +151,7 @@ test('the launch query replaces ardQuality in place without duplicates', () => {
 
 test('16-bit opt-in covers all sizes and automatic without changing resolution', () => {
     for (const request of [[], ['1280x720@1'], ['1366x768@1'], ['1600x900@1'],
-                           ['1920x1080@1'], ['1366x768@1', '1280x720@1']]) {
+                           ['1920x1080@1']]) {
         assert.equal(run('prefer', ...request), 'autoconnect=true\nardQuality=thousands\nresize=scale');
     }
     assert.match(viewerSource, /request: experimentalRequest,\s+preferThousands: preferThousands/);

@@ -2210,15 +2210,15 @@ RFB.prototype._ardHpOffered = function () {
 //
 // The embedded viewer (virtual session, Observe mode, view-only) is the one
 // unattended caller, so its fixed single-display request is gated first.
-// Automatic sizing (no _ardHpDisplay), a standalone viewer, a dual request
-// and High Performance all keep their old path.
+// Automatic sizing (no _ardHpDisplay), a standalone viewer and High
+// Performance all keep their old path.
 RFB.prototype._ardHpRequestVirtualDisplay = function () {
     const highPerf = this._ardHpWanted() && this._ardHpVirtualDisplay !== false;
     const sizedStandard = !highPerf && !!this._ardHpDisplay &&
                           this._ardSessionType === sessionCmdConnectToVirtualDisplay;
     if (!highPerf && !sizedStandard) return true;
     const embedded = this._viewOnly === true && (this._ardControlMode ?? 1) === 0;
-    if (sizedStandard && embedded && !this._ardSecondDisplay) {
+    if (sizedStandard && embedded) {
         const gate = this._ardFixedVirtualRequestGate();
         if (!gate.allowed) {
             // Visible failure, not a quiet fall back to sharing the console:
@@ -2239,12 +2239,6 @@ RFB.prototype._ardHpRequestVirtualDisplay = function () {
                  (sizedStandard ? " (Standard quality, experimental)" : ""));
     }
     const displays = display ? [display] : undefined;
-    if (displays && sizedStandard && this._ardSecondDisplay) {
-        const second = virtualDisplayFor(this._ardSecondDisplay);
-        second.name += ' 2';
-        displays.push(second);
-        Log.Info("ARD: also requesting a second virtual display");
-    }
     RFB.messages.ardVirtualDisplay(this._sock, buildVirtualDisplayMessage(displays));
     this._ardVirtualDisplayAsked = true;
     return true;

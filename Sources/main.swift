@@ -83,84 +83,6 @@ struct BuiltInDisplayGuard: Equatable {
 // END display-guard-core
 
 #if RMACDP_EXPERIMENTAL
-// BEGIN dual-guard-core
-/// What the dual-display guard asks for after one built-in panel reading.
-enum DualDisplayGuardAction: Equatable {
-    case none
-    /// Protection cannot be verified; warn once and change nothing.
-    case warnUnavailable
-    /// The panel was active and then stayed unreadable for too long.
-    case disconnect
-}
-
-/// Bounds how long a dual-display session trusts an unreadable display list.
-///
-/// An enumeration failure is unknown, not proof that the panel went away, so
-/// this guard never disconnects before it has seen the panel active: it warns
-/// once instead that protection is unavailable. After an active reading, a
-/// continuous failure streak means the one state the guard exists to watch can
-/// no longer be read at all, so at `failureLimit` samples (8 at 250 ms is two
-/// seconds) it asks for a disconnect rather than pretending protection works.
-/// At most one disconnect is requested per streak.
-///
-/// A successful reading, leaving the console, losing the last dual viewer, or
-/// an explicit reset clears the streak.
-struct DualDisplayFailureGuard: Equatable {
-    let failureLimit: Int
-    private(set) var hasSeenActive = false
-    private(set) var consecutiveFailures = 0
-    private(set) var warnedUnavailable = false
-
-    init(failureLimit: Int = 8) {
-        self.failureLimit = max(1, failureLimit)
-    }
-
-    /// Clears every observation. Used on disconnect and when the last dual
-    /// viewer closes, so a later session never inherits an earlier streak.
-    mutating func reset() {
-        hasSeenActive = false
-        consecutiveFailures = 0
-        warnedUnavailable = false
-    }
-
-    mutating func observe(_ state: BuiltInDisplayState, isOffConsole: Bool,
-                          hasDualViewer: Bool) -> DualDisplayGuardAction {
-        guard hasDualViewer, !isOffConsole else {
-            reset()
-            return .none
-        }
-        switch state {
-        case .active:
-            hasSeenActive = true
-            consecutiveFailures = 0
-            warnedUnavailable = false
-            return .none
-        case .inactive, .absent:
-            // A successful enumeration: the list is readable again. Whether
-            // the panel went away stays the base guard's decision.
-            consecutiveFailures = 0
-            return .none
-        case .enumerationFailed:
-            guard hasSeenActive else {
-                guard !warnedUnavailable else { return .none }
-                warnedUnavailable = true
-                return .warnUnavailable
-            }
-            consecutiveFailures += 1
-            guard consecutiveFailures >= failureLimit else { return .none }
-            // Bound the handling to one request per streak: stay quiet until
-            // a good reading or a reset arms the guard again.
-            hasSeenActive = false
-            consecutiveFailures = 0
-            warnedUnavailable = true
-            return .disconnect
-        }
-    }
-}
-// END dual-guard-core
-#endif
-
-#if RMACDP_EXPERIMENTAL
 // BEGIN fixed-resolution-guard
 /// What can be proven about the GUI session on the physical display, and
 /// whether the account a fixed-size request targets is signed out. Every
@@ -1850,48 +1772,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private var builtInDisplayGuard = BuiltInDisplayGuard()
 
 #if RMACDP_EXPERIMENTAL
-    /// Resolution menu choices for one virtual display. DesktopViewer receives
-    /// them as "WIDTHxHEIGHT@N", where N is the 1-based display number.
+    /// Resolution menu choices for the virtual display. DesktopViewer receives
+    /// them as "WIDTHxHEIGHT@1".
     private static let experimentalResolutionChoices = ["1280x720", "1366x768", "1600x900", "1920x1080"]
-    private static let automaticResolutionTitle = "Automatic"
     private static let defaultExperimentalResolution = "1920x1080"
-    private static let dualWarningText = "Warning: two virtual displays is experimental. macOS can black out your physical display while they are active, leaving you with no visible screen. Make sure you can recover another way (another Mac, SSH, or a forced restart) before you connect."
     private static let fixedWarningText = "Warning: a fixed remote resolution is experimental. macOS can black out your physical display while the viewer is active, leaving you with no visible screen. Make sure you can recover another way (another Mac, SSH, or a forced restart) before you connect."
 
-    // Experimental virtual-display controls. Their state is deliberately not
-    // persisted, so every launch starts with one Automatic display.
-    private lazy var experimentalCountPicker: NSPopUpButton = {
-        let picker = NSPopUpButton(frame: .zero, pullsDown: false)
-        picker.addItems(withTitles: ["1 virtual display", "2 virtual displays"])
-        picker.target = self
-        picker.action = #selector(experimentalDisplayOptionsChanged)
-        picker.setAccessibilityLabel("Number of virtual displays")
-        return picker
-    }()
-    private lazy var experimentalFirstPicker: NSPopUpButton = {
+    // Experimental virtual-display control. Its state is deliberately not
+    // persisted, so every launch starts at the default size.
+    private lazy var experimentalResolutionPicker: NSPopUpButton = {
         let picker = NSPopUpButton(frame: .zero, pullsDown: false)
         picker.addItems(withTitles: Self.experimentalResolutionChoices)
         picker.selectItem(withTitle: Self.defaultExperimentalResolution)
-        picker.target = self
-        picker.action = #selector(experimentalDisplayOptionsChanged)
-        picker.setAccessibilityLabel("First virtual display resolution")
-        return picker
-    }()
-    private lazy var experimentalSecondPicker: NSPopUpButton = {
-        let picker = NSPopUpButton(frame: .zero, pullsDown: false)
-        picker.addItems(withTitles: Self.experimentalResolutionChoices)
-        picker.target = self
-        picker.action = #selector(experimentalDisplayOptionsChanged)
-        picker.setAccessibilityLabel("Second virtual display resolution")
+        picker.setAccessibilityLabel("Virtual display resolution")
         return picker
     }()
     private lazy var experimentalWarning: NSTextField = {
-        let warning = NSTextField(wrappingLabelWithString: Self.dualWarningText)
+        let warning = NSTextField(wrappingLabelWithString: Self.fixedWarningText)
         warning.textColor = .systemOrange
         warning.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         return warning
     }()
-    private var experimentalSecondRow: NSStackView!
     private var launcherContent: NSStackView?
     private var sharingReady: Bool?
     private lazy var setupAction = NSButton(title: "Set Up", target: self, action: #selector(continueSetup))
@@ -1989,14 +1890,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     /// The displays each open viewer asked for. Empty when it attached to a
     /// signed-in account without asking for a size.
     private var viewerDisplayConfigurations: [uid_t: [String]] = [:]
+    /// Open viewers whose account has its own private display, with what the
+    /// helper that keeps it needs to join.
+    private struct KeepRequest { var username: String, password: String, displays: String, attempts = 0 }
+    private var keepRequests: [uid_t: KeepRequest] = [:]
+    private var keeperProcesses: [uid_t: Process] = [:]
     /// Display request captured when a probe starts, so the guard that
     /// authorized it and the viewer that loads use the same configuration even
     /// if the pickers change while the probe is in flight.
     private var pendingDisplayConfiguration: [String] = []
-    /// Bounded failure handling for the built-in panel monitor while at least
-    /// one dual-display viewer is open. Kept separate from
-    /// builtInDisplayGuard so single-display behavior is unchanged.
-    private var dualDisplayFailureGuard = DualDisplayFailureGuard()
 #endif
 
     private var appearanceObservation: NSKeyValueObservation?
@@ -2959,20 +2861,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     }
 
 #if RMACDP_EXPERIMENTAL
-    /// What to hand DesktopViewer: [] lets it choose, otherwise one
-    /// "WIDTHxHEIGHT@1" entry per virtual display. The @1 is the 1x scale the
-    /// viewer accepts; display identity comes from the entry order.
+    /// What to hand DesktopViewer: one "WIDTHxHEIGHT@1" entry. The @1 is the
+    /// 1x scale the viewer accepts.
     private var experimentalViewerResolutions: [String] {
-        let first = experimentalFirstPicker.titleOfSelectedItem ?? Self.defaultExperimentalResolution
-        guard experimentalCountPicker.indexOfSelectedItem == 1 else {
-            return ["\(first)@1"]
-        }
-        let second = experimentalSecondPicker.titleOfSelectedItem ?? Self.defaultExperimentalResolution
-        return ["\(first)@1", "\(second)@1"]
+        let size = experimentalResolutionPicker.titleOfSelectedItem ?? Self.defaultExperimentalResolution
+        return ["\(size)@1"]
     }
 
     private func makeExperimentalDisplayViews() -> [NSView] {
-        let heading = NSTextField(labelWithString: "Virtual displays (experimental)")
+        let heading = NSTextField(labelWithString: "Virtual display (experimental)")
         heading.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
         heading.textColor = .systemIndigo
 
@@ -2987,26 +2884,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             return stack
         }
 
-        let secondRow = row("Display 2", experimentalSecondPicker)
-        secondRow.isHidden = true
-        experimentalSecondRow = secondRow
-        experimentalWarning.isHidden = true
-        experimentalDisplayOptionsChanged()
         return [
             heading,
-            row("Displays", experimentalCountPicker),
-            row("Display 1", experimentalFirstPicker),
-            secondRow,
+            row("Resolution", experimentalResolutionPicker),
             experimentalWarning,
         ]
-    }
-
-    @objc private func experimentalDisplayOptionsChanged() {
-        let dual = experimentalCountPicker.indexOfSelectedItem == 1
-        experimentalSecondRow?.isHidden = !dual
-        experimentalWarning.isHidden = false
-        experimentalWarning.stringValue = dual ? Self.dualWarningText : Self.fixedWarningText
-        fitExperimentalWindowHeight()
     }
 #endif
 
@@ -3044,7 +2926,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         connectionStatus.stringValue = desktopViewers.isEmpty ? "No viewer open"
             : label + (hidden > 0 ? "  ·  \(hidden) in the background" : "")
         disconnect.title = desktopViewers.count > 1 ? "Disconnect All" : "Disconnect"
-        disconnect.toolTip = "Ends the connection and removes the account’s virtual display. The account stays signed in. Restart your Mac before you connect to it again."
+        disconnect.toolTip = "Closes the viewer and ends its connection. The account stays signed in. Stop any macro there first."
         disconnect.isEnabled = !desktopViewers.isEmpty
 #else
         guard let port else { return }
@@ -3077,9 +2959,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             busySpinner.stopAnimation(nil)
         }
         let pickersEnabled = !busy && desktopViewers.isEmpty
-        experimentalCountPicker.isEnabled = pickersEnabled
-        experimentalFirstPicker.isEnabled = pickersEnabled
-        experimentalSecondPicker.isEnabled = pickersEnabled
+        experimentalResolutionPicker.isEnabled = pickersEnabled
         setupAction.isEnabled = pickersEnabled && installingAgentFor == nil
         relaunchPill.isEnabled = pickersEnabled
 #else
@@ -3133,7 +3013,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 
     /// Disconnects every viewer. Every account stays signed in. A safety
     /// disconnect also leaves the accounts' apps alone.
-    private func disconnectViewers(closingApps: Bool = false) {
+    private func disconnectViewers(closingApps: Bool = false, releasingDisplays: Bool = false) {
         // A probe that is still in flight must not outlive the disconnect:
         // finishProbe() only checks `probe === connection`, so leaving it set
         // let a late probe reopen a viewer and overwrite the status text.
@@ -3150,15 +3030,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         connectionTicket = UUID()
         if connectingUID != nil { endConnecting() }
         let closing = desktopViewers.mapValues(\.targetAccount)
+        if releasingDisplays { releaseSessions(of: Array(closing.keys)) }
         for userID in closing.keys { stopViewer(for: userID) }
         inputShield.resetAll()
-        status.stringValue = "Disconnected. The account stays signed in. Restart your Mac before you connect to it again."
+        status.stringValue = !releasingDisplays && closing.keys.allSatisfy(isKept)
+            ? "Disconnected. The account stays signed in, and you can connect to it again."
+            : "Disconnected. The account stays signed in. Restart your Mac before you connect to it again."
         if closingApps {
             for (userID, name) in closing { closeApps(of: userID, username: name) }
         }
         viewerDisplayConfigurations.removeAll()
         pendingDisplayConfiguration = []
-        dualDisplayFailureGuard.reset()
         updateConnectButton()
         updateConnectionStatus()
 #else
@@ -3188,11 +3070,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         }
 #if RMACDP_EXPERIMENTAL
         viewerDisplayConfigurations.removeValue(forKey: userID)
-        // Only the last dual viewer ending clears the streak; a remaining
-        // single viewer keeps the base guard, not this one.
-        if !hasDualViewer {
-            dualDisplayFailureGuard.reset()
-        }
+        keepRequests.removeValue(forKey: userID)
 #endif
         if desktopViewers.isEmpty {
             consoleDisplayMonitor?.invalidate()
@@ -3251,6 +3129,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 
     private typealias ReadOnlyCommandResult = (status: Int32, output: String)
 
+    private static var keeperDirectory: URL { savedPasswordsURL.deletingLastPathComponent() }
+
+    /// Starts the helper for every open viewer that needs one. Repeated while
+    /// viewers are open, because Screen Sharing can drop a connection made
+    /// right after a sign-in.
+    private func keepSessions() {
+        for (userID, request) in keepRequests where request.attempts < 6 && !request.password.isEmpty {
+            let last = keeperProcesses[userID]
+            guard desktopViewers[userID] != nil, last?.isRunning != true,
+                  // The same wrong password again could lock the account.
+                  request.attempts == 0 || last?.terminationStatus != SessionKeeper.refusedStatus,
+                  SessionKeeper.held(userID, in: Self.keeperDirectory) == nil,
+                  // The helper's request would sign a signed-out account in.
+                  consoleSessionEntries()?.contains(where: { $0.userID == userID }) == true,
+                  let node = DesktopViewer.findNodeExecutable(),
+                  let script = Bundle.main.url(forResource: "session-keeper", withExtension: "mjs") else { continue }
+            keepRequests[userID]?.attempts += 1
+            do {
+                keeperProcesses[userID] = try SessionKeeper.start(
+                    node: node, script: script, repairTool: WindowPlacementRepair.tool,
+                    statusPath: SessionKeeper.statusPath(userID, in: Self.keeperDirectory),
+                    username: request.username, password: request.password, displays: request.displays)
+            } catch {
+                NSLog("RmacDP session keeper could not start: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    private func isKept(_ userID: uid_t) -> Bool {
+        SessionKeeper.held(userID, in: Self.keeperDirectory) != nil
+    }
+
+    /// Your own display matters more than the account's, so a safety
+    /// disconnect drops the helper's connection too.
+    private func releaseSessions(of userIDs: [uid_t]) {
+        for userID in userIDs {
+            keepRequests.removeValue(forKey: userID)
+            if let process = keeperProcesses.removeValue(forKey: userID), process.isRunning { process.terminate() }
+            if let held = SessionKeeper.held(userID, in: Self.keeperDirectory) { kill(held.pid, SIGTERM) }
+        }
+    }
+
     /// Closing a viewer only hides it. The connection stays open, so the
     /// account keeps its display and forwarded input and a macro runs on.
     /// Removing that display is what triggers the macOS bugs.
@@ -3308,10 +3228,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         let reason = NSAppleEventManager.shared().currentAppleEvent?
             .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))
         let names = desktopViewers.values.map(\.targetAccount).sorted().joined(separator: " and ")
+        let kept = desktopViewers.keys.allSatisfy(isKept)
         guard reason == nil, !names.isEmpty else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "Quit RmacDP and disconnect \(names)?"
-        alert.informativeText = "A macro running there may stop working, because its display goes away. The account stays signed in. You’ll need to restart your Mac to see its desktop properly again.\n\nTo keep it running, close the viewer and leave RmacDP open."
+        alert.informativeText = "Stop any macro there first. RmacDP sends its clicks and key presses to that account, so once RmacDP quits they may land on your own desktop.\n\n"
+            + (kept ? "The account stays signed in, and you can open RmacDP and connect again."
+                    : "The account stays signed in, but its display goes away. You’ll need to restart your Mac to see its desktop properly again.")
+            + "\n\nTo keep a macro running, close the viewer and leave RmacDP open."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
@@ -3348,34 +3272,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     }
 
 #if RMACDP_EXPERIMENTAL
-    /// True while any open viewer was started with two virtual displays.
-    private var hasDualViewer: Bool {
-        viewerDisplayConfigurations.values.contains { $0.count == 2 }
-    }
-
-    /// Warns that the built-in panel cannot be protected. It never changes a
-    /// display setting: the only protection is disconnecting the viewers.
-    private func warnDualProtectionUnavailable(_ detail: String) {
-        status.stringValue = "Built-in display protection is unavailable: \(detail). RmacDP will not change your display settings; disconnect the viewers if your screen goes dark."
-    }
-
-    /// Applies one dual-guard decision. A warning is not terminal: the monitor
-    /// keeps sampling and a good reading clears the failure streak.
-    private func handleDualDisplayGuard(_ action: DualDisplayGuardAction) {
-        switch action {
-        case .warnUnavailable:
-            warnDualProtectionUnavailable("macOS is not reporting the display state")
-        case .disconnect:
-            // Disconnecting invalidates the timer and resets the guard, so one
-            // streak requests at most one disconnect.
-            disconnectViewers()
-            window.deminiaturize(nil)
-            window.makeKeyAndOrderFront(nil)
-            status.stringValue = "Disconnected because macOS stopped reporting the built-in display while two virtual displays were active."
-        case .none:
-            break
-        }
-    }
 #endif
 
     /// Disconnects viewers if macOS deactivates a built-in display, which can
@@ -3388,52 +3284,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     /// Mac) is not monitored, so a lid that is already closed cannot cause a
     /// false disconnect. Enumeration failures keep the monitor alive because
     /// they say nothing about the panel; they also do not reset the debounce.
-    ///
-    /// In the experimental build, a dual-display viewer adds a bounded
-    /// failure guard on top: it warns when protection starts unavailable and
-    /// fails safe after a long unreadable streak. Single viewers never feed
-    /// it, so their behavior is unchanged.
     private func monitorBuiltInDisplay() {
         guard consoleDisplayMonitor == nil else { return }
         let initial = currentBuiltInDisplayState()
         let offConsole = isOffConsole
-#if RMACDP_EXPERIMENTAL
-        if hasDualViewer {
-            if offConsole {
-                warnDualProtectionUnavailable("RmacDP is not the console session")
-            } else if initial == .absent {
-                warnDualProtectionUnavailable("no built-in display is online")
-            }
-        }
-#endif
         guard BuiltInDisplayGuard.shouldMonitor(initial: initial, isOffConsole: offConsole) else {
             return
         }
         builtInDisplayGuard = BuiltInDisplayGuard()
         _ = builtInDisplayGuard.observe(initial, isOffConsole: false)
-#if RMACDP_EXPERIMENTAL
-        if hasDualViewer {
-            handleDualDisplayGuard(dualDisplayFailureGuard.observe(
-                initial, isOffConsole: false, hasDualViewer: true))
-        }
-#endif
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self else { return }
             let state = self.currentBuiltInDisplayState()
             let offConsole = self.isOffConsole
             switch self.builtInDisplayGuard.observe(state, isOffConsole: offConsole) {
             case .disconnect:
+#if RMACDP_EXPERIMENTAL
+                self.disconnectViewers(releasingDisplays: true)
+#else
                 self.disconnectViewers()
+#endif
                 self.window.deminiaturize(nil)
                 self.window.makeKeyAndOrderFront(nil)
                 self.status.stringValue = "Disconnected because macOS deactivated your built-in display."
             case .none:
                 break
             }
-#if RMACDP_EXPERIMENTAL
-            self.handleDualDisplayGuard(self.dualDisplayFailureGuard.observe(
-                state, isOffConsole: offConsole, hasDualViewer: self.hasDualViewer))
-#endif
         }
         timer.tolerance = 0.05
         consoleDisplayMonitor = timer
@@ -3447,6 +3323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private func monitorViewedSessions() {
         guard viewedSessionMonitor == nil else { return }
         var watch = ViewedSessionWatch()
+        var ticks = 0
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
             guard let self, !self.desktopViewers.isEmpty else {
                 timer.invalidate()
@@ -3459,6 +3336,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                 self.stopViewer(for: userID)
                 self.status.stringValue = "The account signed out, so its viewer was closed."
             }
+            ticks += 1
+            if ticks % 5 == 0 { self.keepSessions() }
         }
         timer.tolerance = 0.2
         viewedSessionMonitor = timer
@@ -3691,7 +3570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     /// Explains once, before the first connection, what disconnecting can do
     /// to this account's screen.
     private func acceptDisconnectNotice() -> Bool {
-        let key = "acceptedDisconnectNotice3"
+        let key = "acceptedDisconnectNotice4"
         if UserDefaults.standard.bool(forKey: key) { return true }
         let alert = NSAlert()
         alert.messageText = "Before you connect"
@@ -3700,7 +3579,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 
             • Closing the viewer only hides it. The second account stays signed in and its apps keep running. Click Show to see it again.
 
-            • Quitting RmacDP or clicking Disconnect ends the connection. Your screen may flicker while RmacDP fixes a bug that leaves new windows stuck at the top left. If you reconnect before restarting your Mac, the picture mixes parts of both desktops.
+            • After Disconnect or Quit, a small helper stays connected to the second account so its display isn’t removed and you can connect again. It never sends input or shows a picture. If the helper stops, your screen may flicker, and you’ll need to restart your Mac for a clean picture.
+
+            • Stop any macro in the second account before you disconnect or quit. RmacDP is what delivers its clicks and key presses.
 
             • Don’t sign the second account out. That can freeze your screen or leave a macOS audio service using most of a CPU core. One Mac crashed while this was happening. Restart your Mac to sign it out.
 
@@ -3713,7 +3594,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         return true
     }
 
-    /// A signed-in account that lost its display shares the built-in one. macOS
+    /// A signed-in account that lost its display, because no viewer or helper
+    /// stayed connected, shares the built-in one. macOS
     /// then sends pixels from both desktops, whatever the viewer asks for.
     private func acceptMixedPicture(_ username: String) -> Bool {
         let alert = NSAlert()
@@ -3766,7 +3648,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
             case .proceed:
                 pendingDisplayConfiguration = requestedDisplays
             case .attach:
-                let connectAnyway = acceptMixedPicture(username)
+                let connectAnyway = isKept(userID) || acceptMixedPicture(username)
                 guard ticket == connectionTicket else { return }
                 guard connectAnyway else {
                     endConnecting()
@@ -3895,6 +3777,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                 savePassword(enteredPassword, for: username)
             }
             viewer.installCredentials(username: username, password: enteredPassword)
+            let requestedDisplays = experimentalViewerResolutions
             viewer.preferThousands = preferThousandsBox.state == .on
             viewer.autoSyncClipboard = autoSyncClipboardBox.state == .on
 #else
@@ -3922,7 +3805,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                 guard let self, let viewer, self.desktopViewers[userID] === viewer else { return }
                 self.status.stringValue = "Desktop connected · \(username)"
                 if displayConfiguration.isEmpty {
-                    self.status.stringValue += ". It was already signed in, so the picture may show parts of your own desktop. Restart your Mac to fix it."
+                    if let held = SessionKeeper.held(userID, in: Self.keeperDirectory) {
+                        if [held.displays] != requestedDisplays {
+                            self.status.stringValue += ". It keeps the display size it signed in with. Restart your Mac to change it."
+                        }
+                        self.keepRequests[userID] = KeepRequest(
+                            username: username, password: enteredPassword, displays: held.displays)
+                    } else {
+                        self.status.stringValue += ". It was already signed in, so the picture may show parts of your own desktop. Restart your Mac to fix it."
+                    }
+                } else {
+                    self.keepRequests[userID] = KeepRequest(
+                        username: username, password: enteredPassword, displays: displayConfiguration[0])
+                    self.keepSessions()
                 }
                 if let timing { self.status.toolTip = "Milliseconds from Connect\n" + timing.summary }
                 viewer.onFirstPicture = nil
@@ -4003,14 +3898,87 @@ struct ViewedSessionWatch {
 }
 #endif
 
+#if RMACDP_EXPERIMENTAL
+// BEGIN session-keeper
+/// Keeps an account's private display alive between viewers. macOS removes it
+/// about 15 seconds after the last connection closes and only makes a new one at
+/// a fresh sign-in. The helper is one more connection that never asks for a
+/// picture. It runs on its own, so it outlives RmacDP.
+enum SessionKeeper {
+    struct Held: Equatable { var pid: pid_t, displays: String }
+    static let refusedStatus: Int32 = 2
+
+    static func statusPath(_ userID: uid_t, in directory: URL) -> String {
+        directory.appendingPathComponent("keeper-\(userID).sock").path
+    }
+
+    /// The helper's answer is "held <displays>".
+    static func displays(fromAnswer answer: String) -> String? {
+        let words = answer.split(whereSeparator: \.isWhitespace)
+        return words.count == 2 && words[0] == "held" ? String(words[1]) : nil
+    }
+
+    /// Asks the helper itself. A file left over from one that died never answers.
+    static func held(_ userID: uid_t, in directory: URL) -> Held? {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let path = Array(statusPath(userID, in: directory).utf8)
+        guard path.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path) }
+        let socket = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard socket >= 0 else { return nil }
+        defer { close(socket) }
+        var timeout = timeval(tv_sec: 1, tv_usec: 0)
+        setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(socket, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connected == 0 else { return nil }
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(socket, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 1 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: 128)
+        let count = read(socket, &bytes, bytes.count)
+        guard count > 0,
+              let displays = displays(fromAnswer: String(decoding: bytes[..<count], as: UTF8.self)) else { return nil }
+        return Held(pid: pid, displays: displays)
+    }
+
+    /// Starts the helper. The password goes through a pipe, never the arguments.
+    static func start(node: String, script: URL, repairTool: URL, statusPath: String,
+                      username: String, password: String, displays: String) throws -> Process {
+        let input = Pipe()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: node)
+        process.arguments = [script.path, "5900", statusPath, repairTool.path]
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        // Written before the launch: the pipe holds it, and nothing can be
+        // gone from the other end yet.
+        try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(
+            ["username": username, "password": password, "displays": displays]))
+        try input.fileHandleForWriting.close()
+        try process.run()
+        return process
+    }
+}
+// END session-keeper
+#endif
+
 /// Starts the separate tool that repairs window placement after a Screen
 /// Sharing display goes away. It isn't part of this app's own executable:
 /// macOS would take it for a running RmacDP and refuse to reopen the app.
 enum WindowPlacementRepair {
+    static var tool: URL {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rmacdp-window-repair")
+    }
+
     static func launch() {
         let process = Process()
-        process.executableURL = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Helpers/rmacdp-window-repair")
+        process.executableURL = tool
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {

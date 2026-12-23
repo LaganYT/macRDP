@@ -100,7 +100,7 @@ before(() => {
     fs.mkdirSync(path.join(copy, 'Sources'), { recursive: true });
     fs.copyFileSync(path.join(repository, 'Sources', 'Info.plist'),
                     path.join(copy, 'Sources', 'Info.plist'));
-    for (const file of ['DesktopViewer.swift', 'main.swift', 'remote-clicker.js', 'viewer-relay.mjs']) {
+    for (const file of ['DesktopViewer.swift', 'main.swift', 'remote-clicker.js', 'viewer-relay.mjs', 'session-keeper.mjs']) {
         fs.writeFileSync(path.join(copy, 'Sources', file), `// scratch ${file}\n`);
     }
     fs.cpSync(path.join(repository, 'Sources', 'Icons'), path.join(copy, 'Sources', 'Icons'), {recursive: true});

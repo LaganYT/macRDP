@@ -49,7 +49,6 @@
         import { VideoSink } from './ard/hp/video-sink.js';
         import { MEDIA_SUBPROTOCOL } from './ard/hp/session.js';
         import { parseDisplayRequest } from './ard/hp/virtual-display.js';
-        import * as Dual from './ard/rmacdp-dual.js';
         import { reconnectDelay } from './ard/reconnect-delay.js';
 
         let response;
@@ -497,7 +496,6 @@
             // In High Performance with resize-to-window, the display is the
             // browser window (and follows it); otherwise the URL size, if any.
             rfb._ardHpDisplay = (hp && ardResizeToWindow) ? ardWindowDisplay() : ardHpDisplay();
-            rfb._ardSecondDisplay = parseDisplayRequest(getParamCI('ardSecondDisplay'));
             rfb._ardHpAudio = ardHpAudio;
             rfb._ardHpShowLocalCursor = ardHpShowLocalCursor();
             rfb.ardAudioMuted = ardAudioMuted;
@@ -1157,7 +1155,6 @@
             const entries = visible ? displayPanelEntries(displays, selected) : [];
             const status = displayStatus(displays, selected);
             const button = document.getElementById('noVNC_display_button');
-            const becameAvailable = visible && button.classList.contains('noVNC_hidden');
 
             button.classList.toggle('noVNC_hidden', !visible);
             button.title = status.text;
@@ -1185,16 +1182,6 @@
                 }));
 
             ardUpdateDisplayControls();
-
-            // The experimental second display is only verified by this list.
-            ardUpdateDualReport(displays);
-
-            // A second display appeared while the page asked to show it.
-            if (becameAvailable && rfb._ardSecondDisplay && entries.length > 2) {
-                UI.openControlbar();
-                UI.keepControlbar();
-                button.click();
-            }
         }
 
         // Resolution and quality actions live in the same panel. They use
@@ -1532,9 +1519,7 @@
 
         let ardDisplaySwitchState = null; // last switch/ready/timeout detail
         let ardSwitchBlocked = null;      // saved state while controls are blocked
-        // Every reason that currently needs input blocked. Keeping the
-        // reasons separate means the display switch and the dual-display
-        // check can never unblock each other's controls.
+        // Every reason that currently needs input blocked.
         const ardControlBlockReasons = new Set();
 
         function ardDisplaySwitchDetail(e) {
@@ -1683,95 +1668,6 @@
         window.addEventListener('rmacdp-display-timeout', ardOnDisplayTimeout);
 
         // =============================================================
-        //  Dual-display verification (rmacdpDual=1)
-        // =============================================================
-        // The experimental second display is trusted only when the server's
-        // own display list reports exactly two displays with real geometry.
-        // The report goes to the app's dualDisplays handler, deduplicated, and
-        // the controls that send input stay blocked until it is valid again.
-        // Nothing here runs unless the URL asks for it.
-
-        // BEGIN dual-display-report
-        const ardDualMode = /^(1|true)$/i.test(getParamCI('rmacdpDual') || '');
-        let ardDualReporter = null;
-
-        // The URL's two display requests, in framebuffer pixels, to compare
-        // with what the server actually reports.
-        function ardDualRequestedDisplays() {
-            const box = document.getElementById('noVNC_container');
-            const viewport = {
-                width: box ? box.clientWidth : window.innerWidth,
-                height: box ? box.clientHeight : window.innerHeight,
-            };
-            return [
-                ardHpDisplay(),
-                parseDisplayRequest(getParamCI('ardSecondDisplay'), viewport),
-            ]
-                .filter((display) => display &&
-                    Number.isFinite(display.width) && Number.isFinite(display.height))
-                .map((display) => {
-                    const scale = Number.isFinite(display.scale) && display.scale > 0
-                        ? display.scale : 1;
-                    return {
-                        width: Math.round(display.width * scale),
-                        height: Math.round(display.height * scale),
-                    };
-                });
-        }
-
-        function ardPostDualDisplays(message) {
-            const handlers = window.webkit && window.webkit.messageHandlers;
-            const handler = handlers && handlers[Dual.DUAL_DISPLAYS_MESSAGE];
-            if (handler && typeof handler.postMessage === 'function') {
-                handler.postMessage(message);
-            }
-        }
-
-        function ardUpdateDualStatus(state) {
-            const el = document.getElementById('rmacdp_dual_status');
-            if (!el) return;
-            if (!ardDualMode) {
-                el.classList.add('noVNC_hidden');
-                el.textContent = '';
-                return;
-            }
-            el.classList.remove('noVNC_hidden');
-            el.textContent = Dual.dualStatusText(state);
-        }
-
-        function ardApplyDualState(state) {
-            ardUpdateDualStatus(state);
-            // A teardown never blocks; a live session blocks until valid.
-            ardSetControlsBlocked('dual-display',
-                Boolean(state.connected) && !state.valid);
-        }
-
-        function ardUpdateDualReport(displays) {
-            if (!ardDualMode || !ardDualReporter) return;
-            ardDualReporter.update(displays, {
-                connected: !!(UI.rfb && UI.connected),
-            });
-        }
-
-        function ardResetDualReport() {
-            if (!ardDualMode) return;
-            if (ardDualReporter) {
-                ardDualReporter.reset();
-            } else {
-                ardSetControlsBlocked('dual-display', false);
-            }
-        }
-
-        if (ardDualMode && Dual.createDualReporter) {
-            ardDualReporter = Dual.createDualReporter({
-                post: ardPostDualDisplays,
-                requested: ardDualRequestedDisplays(),
-                onChange: ardApplyDualState,
-            });
-        }
-        // END dual-display-report
-
-        // =============================================================
         //  Double-backtick → full framebuffer refresh
         // =============================================================
         // First tap passes through normally; second tap within 300 ms
@@ -1875,9 +1771,6 @@
             // A new connection gets a fresh display-switch state; never
             // carry a stale block from the previous one.
             ardClearDisplaySwitch();
-            // Same for the dual-display report: a reconnect reports its own
-            // state instead of being deduplicated against the old session.
-            ardResetDualReport();
             // The user clicked Connect, or the page is autoconnecting for
             // the first time: once signed in, ask what kind of session to
             // open, unless the URL has decided. Reconnects come without an
@@ -2163,7 +2056,6 @@
         UI.disconnectFinished = function (e) {
             // Teardown ends any pending display switch and unblocks controls.
             ardClearDisplaySwitch();
-            ardResetDualReport();
             ardHideAvatar();
             ardUpdateClipboardButtons(false);
             // Reset exclusive control UI
@@ -2469,8 +2361,6 @@
                 </div>
 
                 <p id="noVNC_display_status" class="noVNC_subheading"
-                   style="white-space:normal; margin:6px 0"></p>
-                <p id="rmacdp_dual_status" class="noVNC_subheading noVNC_hidden"
                    style="white-space:normal; margin:6px 0"></p>
                 <div id="noVNC_display_list"></div>
 

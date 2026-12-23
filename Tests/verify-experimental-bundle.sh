@@ -19,6 +19,7 @@ test -s "$contents/Resources/Node-LICENSE"
 test "$(plutil -extract CFBundleName raw "$contents/Info.plist")" = RmacDP
 cmp install-agent.sh "$setup/install-agent.sh"
 cmp Sources/viewer-relay.mjs "$contents/Resources/viewer-relay.mjs"
+cmp Sources/session-keeper.mjs "$contents/Resources/session-keeper.mjs"
 cmp Sources/remote-clicker.js "$contents/Resources/noVNC-ARD/remote-clicker.js"
 diff -qr -x remote-clicker.js -x tests Vendor/noVNC-ARD "$contents/Resources/noVNC-ARD"
 for src in Sources/main.swift Sources/DesktopViewer.swift; do

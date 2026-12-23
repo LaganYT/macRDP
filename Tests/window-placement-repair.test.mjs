@@ -56,6 +56,19 @@ precondition(WindowPlacementRepair.closestMode(to: current, in: [current]) == ni
 `);
 });
 
+test('a window stuck anywhere but where it was asked to be counts', () => {
+    runSwift(String.raw`
+import AppKit
+${block}
+func misplaced(_ x: CGFloat, _ y: CGFloat) -> Bool {
+    WindowPlacementRepair.isMisplaced(CGPoint(x: x, y: y), requested: CGPoint(x: 855, y: 556),
+                                      height: 8, screenHeight: 1112)
+}
+precondition(!misplaced(855, 548) && !misplaced(856, 547.5))
+precondition(misplaced(0, 0) && misplaced(825, 536))
+`);
+});
+
 test('every way a viewer closes starts the repair', () => {
     const app = src.slice(src.indexOf('final class AppDelegate'), src.indexOf('enum WindowPlacementRepair'));
     const stops = app.match(/desktopViewers\.values \{ viewer\.stop\(\) \}\n\s*if !desktopViewers\.isEmpty \{ WindowPlacementRepair\.launch\(\) \}/g);
