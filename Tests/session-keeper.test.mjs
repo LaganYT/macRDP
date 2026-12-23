@@ -16,7 +16,7 @@ const {publicKey, privateKey} = generateKeyPairSync('rsa', {modulusLength: 2048}
 
 /** A Screen Sharing server that records what the helper sends. */
 async function fakeServer({type = 'spki', auth = 0, askSession = true, results = [0]} = {}) {
-    const seen = {after: Buffer.alloc(0)};
+    const seen = {after: Buffer.alloc(0), joins: 0};
     const sockets = new Set();
     const server = net.createServer(async socket => {
         sockets.add(socket);
@@ -68,6 +68,7 @@ async function fakeServer({type = 'spki', auth = 0, askSession = true, results =
                 }
             }
             seen.after = data;
+            seen.joins++;
             for (;;) {
                 const {value, done} = await iterator.next();
                 if (done) return;
@@ -80,13 +81,14 @@ async function fakeServer({type = 'spki', auth = 0, askSession = true, results =
             close: () => { sockets.forEach(s => s.destroy()); server.close(); }};
 }
 
-function runHelper(server, extra = {}) {
+// The account running the tests is signed in at this Mac's screen.
+function runHelper(server, {uid = process.getuid(), ...extra} = {}) {
     const dir = mkdtempSync(joinPath(tmpdir(), 'keep-'));
     const status = joinPath(dir, 'k.sock');
     const marker = joinPath(dir, 'repaired');
     const repair = joinPath(dir, 'repair.sh');
     writeFileSync(repair, `#!/bin/sh\ntouch '${marker}'\n`, {mode: 0o755});
-    const child = spawn(process.execPath, [script, String(server.port), status, repair]);
+    const child = spawn(process.execPath, [script, String(server.port), status, repair, String(uid)]);
     child.stdin.end(JSON.stringify({username: 'second', password: 'pässword', displays: '1920x1080@1', ...extra}));
     let errors = '';
     child.stderr.on('data', bytes => { errors += bytes; });
@@ -118,13 +120,43 @@ for (const type of ['spki', 'pkcs1']) {
         assert.equal(await ask(helper.status), 'held 1920x1080@1\n');
 
         for (const socket of server.sockets) socket.destroy();
-        assert.equal((await helper.exited).code, 0, 'it never reconnects');
-        assert.equal(server.sockets.size, 1);
+        await new Promise(r => setTimeout(r, 200));
+        assert.equal(await ask(helper.status), 'joining\n', 'it never claims a display it may have lost');
+        assert.equal(existsSync(helper.marker), false);
+        for (let i = 0; i < 120 && await ask(helper.status) !== 'held 1920x1080@1\n'; i++) await new Promise(r => setTimeout(r, 50));
+        assert.equal(await ask(helper.status), 'held 1920x1080@1\n', 'it joins again before the display is removed');
+        assert.equal(server.seen.joins, 2);
+
+        helper.child.kill('SIGTERM');
+        assert.equal((await helper.exited).code, 0, 'macRDP can stop it for good');
+        assert.equal(server.sockets.size, 2);
         assert.equal(existsSync(helper.status), false);
         for (let i = 0; i < 40 && !existsSync(helper.marker); i++) await new Promise(r => setTimeout(r, 50));
         assert.ok(existsSync(helper.marker), 'the display went away, so placement is checked');
     });
 }
+
+test('it never signs a signed-out account in', {timeout: 20000}, async t => {
+    const server = await fakeServer();
+    const helper = runHelper(server, {uid: 4_000_000});
+    t.after(() => { helper.cleanup(); server.close(); });
+    const {code, errors} = await helper.exited;
+    assert.equal(code, 1);
+    assert.match(errors, /not signed in/);
+    assert.equal(server.sockets.size, 0);
+});
+
+test('it gives up before macOS would have removed the display', {timeout: 30000}, async t => {
+    const server = await fakeServer();
+    const helper = runHelper(server);
+    t.after(() => { helper.cleanup(); server.close(); });
+    assert.equal(await helper.held, 'held\n');
+    const dropped = Date.now();
+    server.close();
+    assert.equal((await helper.exited).code, 0);
+    assert.ok(Date.now() - dropped < 15_000);
+    assert.equal(existsSync(helper.status), false);
+});
 
 test('a refused password is reported apart from other failures', {timeout: 20000}, async t => {
     const refused = await fakeServer({auth: 1});
@@ -153,7 +185,7 @@ precondition(SessionKeeper.displays(fromAnswer: "held 1x1@1\n") == "1x1@1")
 precondition(SessionKeeper.displays(fromAnswer: "") == nil && SessionKeeper.displays(fromAnswer: "no 1") == nil)
 precondition(SessionKeeper.held(502, in: dir) == nil)
 let process = try SessionKeeper.start(node: "${process.execPath}", script: URL(fileURLWithPath: "${script}"),
-    repairTool: URL(fileURLWithPath: "/usr/bin/true"), statusPath: SessionKeeper.statusPath(502, in: dir),
+    repairTool: URL(fileURLWithPath: "/usr/bin/true"), statusPath: SessionKeeper.statusPath(502, in: dir), userID: getuid(),
     username: "second", password: "secret", displays: "1920x1080@1")
 precondition(!(process.arguments ?? []).contains { $0.contains("secret") })
 var held: SessionKeeper.Held?
@@ -180,6 +212,10 @@ test('the app starts it only for a signed-in account with its own display', () =
     assert.match(keep, /terminationStatus != SessionKeeper\.refusedStatus/);
     const picture = main.slice(main.indexOf('viewer.onFirstPicture = { [weak self'), main.indexOf('monitorBuiltInDisplay()\n#if'));
     assert.match(picture, /\} else \{\s+self\.keepRequests\[userID\] = /);
+    // Without a viewer it may only step in while the display is still there.
+    assert.match(keep, /displaySeen\.timeIntervalSinceNow < -SessionKeeper\.displayGrace/);
+    const stop = main.slice(main.indexOf('private func stopViewer('), main.indexOf('private func stopViewer(') + 900);
+    assert.doesNotMatch(stop, /keepRequests/);
 });
 
 test('a safety disconnect lets go of the display, an ordinary one does not', () => {

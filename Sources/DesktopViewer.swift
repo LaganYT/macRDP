@@ -547,7 +547,10 @@ final class DesktopViewer: NSObject, NSWindowDelegate, WKNavigationDelegate, WKS
                 throw StartupError.missingResources
             }
             process.executableURL = URL(fileURLWithPath: node)
-            process.arguments = [script.path, String(port)] + (gated ? ["--prepare"] : [])
+            // The relay only passes data through. Without a limit, Node keeps
+            // about 40 MB more for short-lived objects on a busy stream.
+            process.arguments = ["--max-semi-space-size=1", script.path, String(port)]
+                + (gated ? ["--prepare"] : [])
             var env = ProcessInfo.processInfo.environment
             env["RMACDP_RELAY_TOKEN"] = token
             process.environment = env

@@ -328,6 +328,11 @@ const cleanWindow = base64(loginwindow(501) + '0 /sbin/launchd\n');
 
 test('the loginwindow table must show the current user and no target', () => {
     assert.equal(guard('loginwindow', cleanWindow, '501', '504'), 'currentUserOnly');
+    // ps prints the nobody account's ID as -2 while something runs as nobody.
+    assert.equal(guard('loginwindow', base64(loginwindow(501) + '   -2 dhcp6d\n'), '501', '504'),
+                 'currentUserOnly');
+    assert.equal(guard('loginwindow', base64(loginwindow(501) + '   -2 dhcp6d\n' + loginwindow(504)),
+                       '501', '504'), 'targetPresent');
     assert.equal(guard('loginwindow', base64(loginwindow(501) + loginwindow(504)), '501', '504'),
                  'targetPresent');
     assert.equal(guard('loginwindow', base64('0 /sbin/launchd\n'), '501', '504'),

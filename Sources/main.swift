@@ -284,7 +284,10 @@ struct FixedResolutionGuard: Equatable {
             sawLine = true
             let parts = trimmed.split(separator: " ", maxSplits: 1,
                                       omittingEmptySubsequences: true)
-            guard parts.count == 2, let uid = uid_t(String(parts[0])) else {
+            // ps prints the nobody account's ID, 4294967294, as -2.
+            guard parts.count == 2,
+                  let uid = uid_t(String(parts[0]))
+                    ?? Int32(String(parts[0])).map({ uid_t(bitPattern: $0) }) else {
                 return .invalid
             }
             let comm = String(parts[1]).trimmingCharacters(in: .whitespaces)
@@ -1890,11 +1893,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     /// The displays each open viewer asked for. Empty when it attached to a
     /// signed-in account without asking for a size.
     private var viewerDisplayConfigurations: [uid_t: [String]] = [:]
-    /// Open viewers whose account has its own private display, with what the
+    /// Accounts that have their own private display, viewed or not, with what the
     /// helper that keeps it needs to join.
-    private struct KeepRequest { var username: String, password: String, displays: String, attempts = 0 }
+    private struct KeepRequest { var username: String, password: String, displays: String, attempts = 0
+        var started = Date.distantPast, displaySeen = Date() }
     private var keepRequests: [uid_t: KeepRequest] = [:]
     private var keeperProcesses: [uid_t: Process] = [:]
+    private var keeperMonitor: Timer?
     /// Display request captured when a probe starts, so the guard that
     /// authorized it and the viewer that loads use the same configuration even
     /// if the pickers change while the probe is in flight.
@@ -3070,7 +3075,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         }
 #if RMACDP_EXPERIMENTAL
         viewerDisplayConfigurations.removeValue(forKey: userID)
-        keepRequests.removeValue(forKey: userID)
 #endif
         if desktopViewers.isEmpty {
             consoleDisplayMonitor?.invalidate()
@@ -3131,25 +3135,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
 
     private static var keeperDirectory: URL { savedPasswordsURL.deletingLastPathComponent() }
 
-    /// Starts the helper for every open viewer that needs one. Repeated while
-    /// viewers are open, because Screen Sharing can drop a connection made
-    /// right after a sign-in.
+    /// Keeps a helper running for every account, with or without a viewer open.
+    /// Screen Sharing can drop a connection made right after a sign-in, and
+    /// without a helper or a viewer the display is gone until a restart.
+    private func monitorKeptSessions() {
+        keepSessions()
+        guard keeperMonitor == nil else { return }
+        let timer = Timer(timeInterval: 4, repeats: true) { [weak self] timer in
+            guard let self, !self.keepRequests.isEmpty else {
+                timer.invalidate()
+                self?.keeperMonitor = nil
+                return
+            }
+            self.keepSessions()
+        }
+        timer.tolerance = 0.5
+        keeperMonitor = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     private func keepSessions() {
-        for (userID, request) in keepRequests where request.attempts < 6 && !request.password.isEmpty {
+        for (userID, var request) in keepRequests where !request.password.isEmpty {
+            let held = SessionKeeper.held(userID, in: Self.keeperDirectory) != nil
+            if held || desktopViewers[userID] != nil {
+                request.displaySeen = Date()
+                if held, request.started.timeIntervalSinceNow < -60 { request.attempts = 0 }
+                keepRequests[userID] = request
+            } else if request.displaySeen.timeIntervalSinceNow < -SessionKeeper.displayGrace,
+                      keeperProcesses[userID]?.isRunning != true {
+                // The display may be gone. A helper started now would hold a
+                // session that shares the built-in one.
+                keepRequests.removeValue(forKey: userID)
+                continue
+            }
             let last = keeperProcesses[userID]
-            guard desktopViewers[userID] != nil, last?.isRunning != true,
+            guard !held, request.attempts < 6, last?.isRunning != true,
                   // The same wrong password again could lock the account.
                   request.attempts == 0 || last?.terminationStatus != SessionKeeper.refusedStatus,
-                  SessionKeeper.held(userID, in: Self.keeperDirectory) == nil,
+                  SessionKeeper.ask(userID, in: Self.keeperDirectory) == nil,
                   // The helper's request would sign a signed-out account in.
                   consoleSessionEntries()?.contains(where: { $0.userID == userID }) == true,
                   let node = DesktopViewer.findNodeExecutable(),
                   let script = Bundle.main.url(forResource: "session-keeper", withExtension: "mjs") else { continue }
             keepRequests[userID]?.attempts += 1
+            keepRequests[userID]?.started = Date()
             do {
                 keeperProcesses[userID] = try SessionKeeper.start(
                     node: node, script: script, repairTool: WindowPlacementRepair.tool,
-                    statusPath: SessionKeeper.statusPath(userID, in: Self.keeperDirectory),
+                    statusPath: SessionKeeper.statusPath(userID, in: Self.keeperDirectory), userID: userID,
                     username: request.username, password: request.password, displays: request.displays)
             } catch {
                 NSLog("macRDP session keeper could not start: %@", error.localizedDescription)
@@ -3167,7 +3200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
         for userID in userIDs {
             keepRequests.removeValue(forKey: userID)
             if let process = keeperProcesses.removeValue(forKey: userID), process.isRunning { process.terminate() }
-            if let held = SessionKeeper.held(userID, in: Self.keeperDirectory) { kill(held.pid, SIGTERM) }
+            if let helper = SessionKeeper.ask(userID, in: Self.keeperDirectory) { kill(helper.pid, SIGTERM) }
         }
     }
 
@@ -3323,7 +3356,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
     private func monitorViewedSessions() {
         guard viewedSessionMonitor == nil else { return }
         var watch = ViewedSessionWatch()
-        var ticks = 0
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
             guard let self, !self.desktopViewers.isEmpty else {
                 timer.invalidate()
@@ -3334,10 +3366,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                                     entries: self.consoleSessionEntries())
             for userID in ended {
                 self.stopViewer(for: userID)
+                self.keepRequests.removeValue(forKey: userID)
                 self.status.stringValue = "The account signed out, so its viewer was closed."
             }
-            ticks += 1
-            if ticks % 5 == 0 { self.keepSessions() }
         }
         timer.tolerance = 0.2
         viewedSessionMonitor = timer
@@ -3811,13 +3842,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSComboBoxDelegate {
                         }
                         self.keepRequests[userID] = KeepRequest(
                             username: username, password: enteredPassword, displays: held.displays)
+                        self.monitorKeptSessions()
                     } else {
+                        // Nothing proves this session still has its own display.
+                        self.keepRequests.removeValue(forKey: userID)
                         self.status.stringValue += ". It was already signed in, so the picture may show parts of your own desktop. Restart your Mac to fix it."
                     }
                 } else {
                     self.keepRequests[userID] = KeepRequest(
                         username: username, password: enteredPassword, displays: displayConfiguration[0])
-                    self.keepSessions()
+                    self.monitorKeptSessions()
                 }
                 if let timing { self.status.toolTip = "Milliseconds from Connect\n" + timing.summary }
                 viewer.onFirstPicture = nil
@@ -3907,6 +3941,9 @@ struct ViewedSessionWatch {
 enum SessionKeeper {
     struct Held: Equatable { var pid: pid_t, displays: String }
     static let refusedStatus: Int32 = 2
+    /// How long after the last sign of the display a new helper may still join.
+    /// With the helper's own 8 seconds to start, this stays under macOS's 15.
+    static let displayGrace: TimeInterval = 6
 
     static func statusPath(_ userID: uid_t, in directory: URL) -> String {
         directory.appendingPathComponent("keeper-\(userID).sock").path
@@ -3918,8 +3955,15 @@ enum SessionKeeper {
         return words.count == 2 && words[0] == "held" ? String(words[1]) : nil
     }
 
-    /// Asks the helper itself. A file left over from one that died never answers.
     static func held(_ userID: uid_t, in directory: URL) -> Held? {
+        guard let helper = ask(userID, in: directory),
+              let displays = displays(fromAnswer: helper.answer) else { return nil }
+        return Held(pid: helper.pid, displays: displays)
+    }
+
+    /// Asks the helper itself. A file left over from one that died never
+    /// answers. One that is joining again answers, but holds nothing yet.
+    static func ask(_ userID: uid_t, in directory: URL) -> (pid: pid_t, answer: String)? {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let path = Array(statusPath(userID, in: directory).utf8)
@@ -3941,18 +3985,17 @@ enum SessionKeeper {
         guard getsockopt(socket, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 1 else { return nil }
         var bytes = [UInt8](repeating: 0, count: 128)
         let count = read(socket, &bytes, bytes.count)
-        guard count > 0,
-              let displays = displays(fromAnswer: String(decoding: bytes[..<count], as: UTF8.self)) else { return nil }
-        return Held(pid: pid, displays: displays)
+        guard count > 0 else { return nil }
+        return (pid, String(decoding: bytes[..<count], as: UTF8.self))
     }
 
     /// Starts the helper. The password goes through a pipe, never the arguments.
-    static func start(node: String, script: URL, repairTool: URL, statusPath: String,
+    static func start(node: String, script: URL, repairTool: URL, statusPath: String, userID: uid_t,
                       username: String, password: String, displays: String) throws -> Process {
         let input = Pipe()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: node)
-        process.arguments = [script.path, "5900", statusPath, repairTool.path]
+        process.arguments = [script.path, "5900", statusPath, repairTool.path, String(userID)]
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

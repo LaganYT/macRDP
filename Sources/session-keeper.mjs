@@ -4,12 +4,13 @@
 // connection closes and only creates it again at a fresh sign-in. This joins the
 // session as one more viewer, observes only, and never asks for a picture.
 //
-// It never reconnects. The same request signs the account in when it is signed
-// out, so only macRDP may start this, after checking that it is signed in.
+// If Screen Sharing drops it, it joins again before macOS removes the display.
+// The same request signs the account in when it is signed out, so every join
+// first checks that the account is signed in and not on its way out.
 
 import net from 'node:net';
 import {chmodSync, unlinkSync} from 'node:fs';
-import {spawn} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
 import {constants, createCipheriv, createPublicKey, publicEncrypt, randomBytes} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 
@@ -18,6 +19,36 @@ const HANDSHAKE_TIMEOUT_MS = 15_000;
 const SETTLE_MS = 2_000;
 // Tells macRDP not to try the same password again, which could lock the account.
 const EXIT_REFUSED = 2;
+// Later than this, macOS may have removed the display. Joining then would hold
+// a session that shares the built-in one, and macRDP would call it healthy.
+const REJOIN_DEADLINE_MS = 12_000;
+const RETRY_MS = 1_000;
+// macRDP may start this up to 6 seconds after the last connection closed.
+const START_DEADLINE_MS = 8_000;
+// A connection that keeps dropping is not worth holding.
+const MAX_QUICK_DROPS = 5;
+const QUICK_DROP_MS = 60_000;
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const output = (tool, args) => new Promise(resolve => {
+    execFile(tool, args, {timeout: 3_000}, (error, text) => resolve(error ? '' : text));
+});
+
+/** Signed in, and not signing out: macOS quits the Dock before it ends a session. */
+async function isSignedIn(uid) {
+    if (!/^[1-9]\d*$/.test(uid ?? '')) return false;
+    const [sessions, dock] = await Promise.all([
+        output('/usr/sbin/ioreg', ['-n', 'Root', '-d1']),
+        output('/usr/bin/pgrep', ['-u', uid, '-x', 'Dock'])]);
+    return new RegExp(`"kCGSSessionUserIDKey"=${uid}\\b`).test(sessions) && dock.trim() !== '';
+}
+
+/** One check could land in the middle of a sign-out, so two have to agree. */
+async function staysSignedIn(uid) {
+    if (!await isSignedIn(uid)) return false;
+    await sleep(RETRY_MS);
+    return isSignedIn(uid);
+}
 
 /** The account name and password, encrypted the way Screen Sharing expects. */
 export function credentialMessage(keyPayload, username, password) {
@@ -75,7 +106,7 @@ function viewerSetup() {
 }
 
 /** Joins the session. Resolves with the open socket, which then only discards. */
-export function join({port, host = '127.0.0.1', username, password}) {
+export function join({port, host = '127.0.0.1', username, password, timeout = HANDSHAKE_TIMEOUT_MS}) {
     const socket = net.connect({host, port});
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 30_000);
@@ -101,7 +132,7 @@ export function join({port, host = '127.0.0.1', username, password}) {
         wanted = {count, resolve, reject};
         pump();
     });
-    const timer = setTimeout(() => fail(new Error('Screen Sharing did not answer in time')), HANDSHAKE_TIMEOUT_MS);
+    const timer = setTimeout(() => fail(new Error('Screen Sharing did not answer in time')), timeout);
 
     return (async () => {
         const version = await read(12);
@@ -139,17 +170,25 @@ export function join({port, host = '127.0.0.1', username, password}) {
 }
 
 async function main() {
-    const [port, statusPath, repairTool] = process.argv.slice(2);
+    const [port, statusPath, repairTool, uid] = process.argv.slice(2);
     // The password arrives on stdin, so it never shows in the process list.
     let input = '';
     for await (const chunk of process.stdin) input += chunk;
     const {username, password, displays} = JSON.parse(input);
     input = '';
 
-    const socket = await join({port: Number(port), username, password});
+    const startBy = Date.now() + START_DEADLINE_MS;
+    // Right after a sign-in the Dock can still be on its way.
+    while (!await staysSignedIn(uid)) {
+        if (Date.now() + RETRY_MS > startBy) throw new Error('the account is not signed in');
+        await sleep(RETRY_MS);
+    }
+    let socket = await join({port: Number(port), username, password, timeout: Math.max(1, startBy - Date.now())});
+    let stopping = false, quickDrops = 0;
     const status = net.createServer(client => {
         client.on('error', () => {});
-        client.end(`held ${displays}\n`);
+        // Any answer means it is alive. Only "held" means the display is safe.
+        client.end(socket ? `held ${displays}\n` : 'joining\n');
     });
     const finish = code => {
         try { unlinkSync(statusPath); } catch { /* already gone */ }
@@ -157,10 +196,44 @@ async function main() {
         if (repairTool) spawn(repairTool, [], {detached: true, stdio: 'ignore'}).on('error', () => {}).unref();
         setTimeout(() => process.exit(code), 50);
     };
-    socket.on('close', () => finish(0));
-    process.once('SIGTERM', () => socket.destroy());
+    const stop = () => {
+        if (stopping) return;
+        stopping = true;
+        socket?.destroy();
+        finish(0);
+    };
+    const hold = () => {
+        const joined = Date.now();
+        const dropped = async () => {
+            if (stopping) return;
+            socket = null;
+            quickDrops = Date.now() - joined < QUICK_DROP_MS ? quickDrops + 1 : 0;
+            const deadline = Date.now() + REJOIN_DEADLINE_MS;
+            while (!stopping && quickDrops <= MAX_QUICK_DROPS && await staysSignedIn(uid)) {
+                const timeout = deadline - Date.now();
+                if (stopping || timeout <= 0) break;
+                try {
+                    const next = await join({port: Number(port), username, password, timeout});
+                    if (stopping) { next.destroy(); return; }
+                    socket = next;
+                    hold();
+                    return;
+                } catch (error) {
+                    if (error.exitCode === EXIT_REFUSED) {
+                        if (!stopping) finish(EXIT_REFUSED);
+                        return;
+                    }
+                }
+            }
+            stop();
+        };
+        // It can close between the join and this line.
+        if (socket.destroyed) dropped(); else socket.once('close', dropped);
+    };
+    hold();
+    process.on('SIGTERM', stop);
     try { unlinkSync(statusPath); } catch { /* none left over */ }
-    status.on('error', () => socket.destroy());
+    status.on('error', stop);
     status.listen(statusPath, () => {
         chmodSync(statusPath, 0o600);
         process.stdout.on('error', () => {});

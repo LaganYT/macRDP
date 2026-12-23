@@ -16,7 +16,7 @@ macRDP connects to Apple's built-in Screen Sharing over `127.0.0.1` using a bund
 >
 > - **Closing the viewer only hides it.** The second account stays signed in and its apps keep running.
 > - **Don't sign the second account out. Restart your Mac instead.** Signing it out can freeze your screen, or leave an audio service (`audiomxd`) using most of a CPU core until you restart. One Mac crashed and restarted while this was happening.
-> - **You can disconnect and connect again without restarting.** A small helper stays connected to the second account so macOS doesn't remove its display. If the helper stops, restart your Mac before you connect again. Otherwise the picture mixes parts of your desktop with that account's. macRDP warns you before it connects like this.
+> - **You can disconnect and connect again without restarting.** A small helper stays connected to the second account so macOS doesn't remove its display. If its connection drops, it joins again within seconds. If the helper itself stops, macRDP starts a new one, as long as you connected since you last opened macRDP and left it open. If it stops while macRDP is closed, restart your Mac before you connect again. Otherwise the picture mixes parts of your desktop with that account's. macRDP warns you before it connects like this.
 > - **Stop any macro before you disconnect or quit macRDP.** macRDP is what sends its clicks and key presses to the second account. After you quit, they may land on your own desktop.
 > - **Your screen may flicker if the second account's display goes away.** macRDP briefly changes the display mode to fix a bug that leaves new windows stuck in the wrong place.
 > - **The size you choose applies at the account's first sign-in after a restart.** Connecting again keeps that size.
@@ -32,7 +32,7 @@ The new build runs on Apple silicon with macOS 13.5 or later. It includes Node.j
 5. Select the second account, enter its password, and choose **Connect**.
 6. When the launcher asks, choose **Set Up Agent**. The [background agent](#background-agent) shows the second account's pointer and prevents a known screen freeze. If you can, do this before the first connection.
 
-macOS controls permission prompts. Setup never installs the agent without asking. If you used an earlier build, save your work in the second account, quit that build, restart your Mac and open this one.
+macOS controls permission prompts. Setup never installs the agent without asking. To update from 0.6.0 or later, disconnect, quit macRDP, replace the app and open it again. You don't need to restart if the second account's helper is still running. If you used an older build, save your work in the second account, quit that build, restart your Mac and open this one.
 
 ### Sign-in timing
 
@@ -79,7 +79,9 @@ macOS removes the second account's display about 15 seconds after its last Scree
 
 - It keeps running after you disconnect or quit macRDP. It uses about 50 MB of memory and almost no CPU.
 - It never sends mouse or keyboard input, and it never asks for the picture.
-- It gets the account's password from macRDP when it starts and doesn't write it to disk.
+- If Screen Sharing drops it, it joins again within 12 seconds, before macOS removes the display. It checks first that the account is still signed in.
+- macRDP replaces a helper that stopped, also after you disconnect. That only works while macRDP stays open, and only for accounts you connected to since you opened it.
+- It gets the account's password from macRDP when it starts, keeps it in memory so it can join again, and doesn't write it to disk.
 - It ends when the second account signs out or your Mac restarts. It also ends if macRDP disconnects to protect your built-in display.
 - It doesn't run when you type the password in the viewer instead of the launcher.
 
