@@ -12,6 +12,8 @@ macRDP is a fork of [RmacDP](https://github.com/Emanboiee/RmacDP) and used that 
 macRDP connects to Apple's built-in Screen Sharing over `127.0.0.1` using a bundled `noVNC-ARD` viewer, and uses an input shield to keep macro events from the second account off your main desktop.
 
 > [!WARNING]
+> **macRDP is experimental.** It has only been tested on one Mac, with an M5 chip and macOS 27.3. Sessions of several hours are untested, and one person reported a crash after a few hours.
+>
 > macRDP uses Apple's Screen Sharing, which has macOS bugs that can affect your whole Mac. They happen when the second account signs out or its display goes away, so macRDP avoids both.
 >
 > - **Closing the viewer only hides it.** The second account stays signed in and its apps keep running.
